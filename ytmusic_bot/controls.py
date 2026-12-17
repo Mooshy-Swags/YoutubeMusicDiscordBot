@@ -30,6 +30,10 @@ class ControlView(discord.ui.View):
                     child.emoji = "▶"
                 elif player.play_started is not None:
                     child.emoji = "⏸"
+            elif child.custom_id == "lyrics":
+                child.style = (discord.ButtonStyle.primary
+                               if player.lyrics_enabled
+                               else discord.ButtonStyle.secondary)
 
     @discord.ui.button(emoji="⏮", custom_id="previous", style=discord.ButtonStyle.secondary)
     async def previous(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -118,6 +122,12 @@ class ControlView(discord.ui.View):
             button.emoji = "🔂"
             button.style = discord.ButtonStyle.primary
         await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(emoji="📜", custom_id="lyrics", style=discord.ButtonStyle.secondary)
+    async def lyrics(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        await player.toggle_lyrics()
+        await player.refresh_panel()
 
 
 class SearchView(discord.ui.View):

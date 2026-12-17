@@ -219,7 +219,7 @@ def _song_dict(info):
     cover = info.get("thumbnail")
     if not cover and thumbnails:
         cover = thumbnails[-1].get("url")
-    return {
+    song = {
         "song_id": info.get("id"),
         "song_name": info.get("title"),
         "song_artist": info.get("channel") or info.get("uploader"),
@@ -227,6 +227,17 @@ def _song_dict(info):
         "song_album": info.get("album"),
         "song_cover": cover,
     }
+    track = info.get("track")
+    if isinstance(track, (list, tuple)):
+        track = ", ".join(str(item) for item in track if item)
+    if track:
+        song["song_track"] = str(track)
+    artist = info.get("artist")
+    if isinstance(artist, (list, tuple)):
+        artist = ", ".join(str(item) for item in artist if item)
+    if artist:
+        song["song_artist_meta"] = str(artist)
+    return song
 
 
 def get_song_info(url):

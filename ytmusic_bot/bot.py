@@ -1,10 +1,12 @@
+import asyncio
+import os
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
-import os
 
-from . import song_management, player, controls
+from . import song_management, player, controls, lyrics
 from .config import env_str
 
 load_dotenv()
@@ -390,6 +392,57 @@ async def removeall(interaction: discord.Interaction):
     await interaction.followup.send(
         f"Removed all {queue_count + pending} songs from the queue."
     )
+
+@bot.tree.command(name="refreshlyrics")
+async def refreshlyrics(interaction: discord.Interaction):
+    songs_by_id = {}
+    for song in list(song_management.songs_queue):
+        song_id = song.get("song_id")
+        if song_id and song_id not in songs_by_id:
+            songs_by_id[song_id] = dict(song)
+    if not songs_by_id:
+        await interaction.response.send_message("The queue is empty.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    semaphore = asyncio.Semaphore(3)
+
+    async def refresh_one(song_id, song):
+        async with semaphore:
+            return song_id, await lyrics.refresh_lyrics_async(song)
+
+    results = await asyncio.gather(
+        *(refresh_one(song_id, song) for song_id, song in songs_by_id.items()),
+        return_exceptions=True,
+    )
+    ready = 0
+    instrumental = 0
+    unavailable = 0
+    current_song = song_management.get_song()
+    current_id = current_song.get("song_id") if current_song else None
+    current_result = None
+    for item in results:
+        if isinstance(item, BaseException):
+            unavailable += 1
+            continue
+        song_id, result = item
+        if result.status == "ready":
+            ready += 1
+        elif result.status == "instrumental":
+            instrumental += 1
+        else:
+            unavailable += 1
+        if song_id == current_id:
+            current_result = result
+    if current_result is not None and current_id:
+        await player.apply_refreshed_lyrics(current_id, current_result)
+    summary = f"Refreshed lyrics for {len(songs_by_id)} song(s): {ready} synced"
+    if instrumental:
+        summary += f", {instrumental} instrumental"
+    if unavailable:
+        summary += f", {unavailable} unavailable"
+    summary += "."
+    await interaction.followup.send(summary, ephemeral=True)
+
 
 @bot.tree.command(name="reloadcommands")
 async def reloadcommands(interaction: discord.Interaction):

@@ -27,6 +27,7 @@ MUSIC_CACHE = DATA_DIR / "music_cache"
 PLAYLIST_CACHE = DATA_DIR / "playlist_cache.json"
 PLAYER_STATE = DATA_DIR / "player_state.json"
 TRASH_FILE = DATA_DIR / "music_trash.json"
+LYRICS_DIR = DATA_DIR / "lyrics_cache"
 
 
 def _migrate_legacy():
@@ -68,3 +69,4 @@ def _migrate_legacy():
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 _migrate_legacy()
 MUSIC_CACHE.mkdir(parents=True, exist_ok=True)
+LYRICS_DIR.mkdir(parents=True, exist_ok=True)

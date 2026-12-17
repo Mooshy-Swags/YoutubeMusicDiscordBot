@@ -4,6 +4,7 @@ import os
 import time
 import discord
 
+from . import lyrics as lyrics_lib
 from . import music, song_management
 from .config import env_float, env_int, env_str
 from .controls import ControlView, QueueView, SearchView
@@ -43,6 +44,16 @@ LOOP_PLAYLIST = 1
 LOOP_SINGLE = 2
 loop_mode = LOOP_NONE
 
+lyrics_enabled = False
+_lyrics_song_id = None
+_lyrics_result = None
+_lyrics_loading = False
+_lyrics_task = None
+_last_panel_signature = None
+_prefetch_tasks = set()
+_prefetch_song_ids = set()
+_lyrics_prefetch_semaphore = asyncio.Semaphore(2)
+
 
 def save_state():
     data = {
@@ -51,6 +62,7 @@ def save_state():
         "queue_message_id": _saved_queue_message_id,
         "queue_page": queue_page,
         "loop_mode": loop_mode,
+        "lyrics_enabled": lyrics_enabled,
     }
     tmp = PLAYER_STATE + ".tmp"
     try:
@@ -66,7 +78,7 @@ def save_state():
 
 def load_state():
     global _saved_channel_id, _saved_panel_message_id, _saved_queue_message_id
-    global queue_page, loop_mode
+    global queue_page, loop_mode, lyrics_enabled
     try:
         with open(PLAYER_STATE, "r") as f:
             data = json.load(f)
@@ -89,6 +101,9 @@ def load_state():
     mode = data.get("loop_mode")
     if mode in (LOOP_NONE, LOOP_PLAYLIST, LOOP_SINGLE):
         loop_mode = mode
+    enabled = data.get("lyrics_enabled")
+    if isinstance(enabled, bool):
+        lyrics_enabled = enabled
 
 
 def set_channel(new_channel):
@@ -118,6 +133,144 @@ def toggle_loop():
     loop_mode = (loop_mode + 1) % 3
     save_state()
     return loop_mode
+
+
+def _embed_signature(embed):
+    if embed is None:
+        return None
+    to_dict = getattr(embed, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return json.dumps(to_dict(), sort_keys=True, default=str)
+        except Exception:
+            pass
+    fields = getattr(embed, "fields", None) or []
+    parts = [
+        getattr(embed, "title", None),
+        getattr(embed, "description", None),
+        tuple(
+            (getattr(f, "name", None), getattr(f, "value", None),
+             getattr(f, "inline", None))
+            for f in fields
+        ),
+    ]
+    footer = getattr(embed, "footer", None)
+    parts.append(getattr(footer, "text", None))
+    return repr(parts)
+
+
+def _cancel_lyrics_task():
+    global _lyrics_task
+    if _lyrics_task is not None and not _lyrics_task.done():
+        _lyrics_task.cancel()
+    _lyrics_task = None
+
+
+def _clear_lyrics():
+    global _lyrics_song_id, _lyrics_result, _lyrics_loading
+    _cancel_lyrics_task()
+    _lyrics_song_id = None
+    _lyrics_result = None
+    _lyrics_loading = False
+
+
+async def _fetch_lyrics_for(song, song_id):
+    global _lyrics_result, _lyrics_loading
+    try:
+        result = await lyrics_lib.fetch_lyrics_async(song)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        print(f"[player] lyrics fetch error: {e!r}")
+        result = lyrics_lib.unavailable_result()
+    if _lyrics_song_id != song_id or not lyrics_enabled:
+        return
+    _lyrics_result = result
+    _lyrics_loading = False
+    try:
+        await refresh_panel()
+    except Exception as e:
+        print(f"[player] lyrics refresh error: {e!r}")
+
+
+def prepare_lyrics(song):
+    global _lyrics_song_id, _lyrics_result, _lyrics_loading, _lyrics_task
+    _cancel_lyrics_task()
+    song_id = song.get("song_id") if isinstance(song, dict) else None
+    _lyrics_song_id = song_id
+    _lyrics_result = None
+    _lyrics_loading = False
+    if not lyrics_enabled or not song_id:
+        return
+    cached = lyrics_lib.load_lyrics(song_id)
+    if cached is not None:
+        _lyrics_result = cached
+        return
+    _lyrics_loading = True
+    _lyrics_task = asyncio.create_task(_fetch_lyrics_for(song, song_id))
+
+
+async def toggle_lyrics():
+    global lyrics_enabled
+    lyrics_enabled = not lyrics_enabled
+    save_state()
+    song = song_management.get_song()
+    if lyrics_enabled and song is not None and _voice_is_active():
+        prepare_lyrics(song)
+    else:
+        _clear_lyrics()
+    return lyrics_enabled
+
+
+async def apply_refreshed_lyrics(song_id, result):
+    """Update the displayed lyrics after a forced refresh of the current song."""
+    global _lyrics_song_id, _lyrics_result, _lyrics_loading
+    if not lyrics_enabled or not song_id:
+        return
+    song = song_management.get_song()
+    if song is None or song.get("song_id") != song_id:
+        return
+    _cancel_lyrics_task()
+    _lyrics_song_id = song_id
+    _lyrics_loading = False
+    _lyrics_result = result
+    try:
+        await refresh_panel()
+    except Exception as e:
+        print(f"[player] lyrics panel refresh error: {e!r}")
+
+
+def _schedule_lyrics_prefetch(songs):
+    if not lyrics_enabled:
+        return
+    for song in songs:
+        if not isinstance(song, dict):
+            continue
+        song_id = song.get("song_id")
+        if not song_id:
+            continue
+        if song_id == _lyrics_song_id and _lyrics_result is not None:
+            continue
+        if song_id in _prefetch_song_ids:
+            continue
+        if lyrics_lib.has_local_lyrics(song_id):
+            continue
+        _prefetch_song_ids.add(song_id)
+        task = asyncio.create_task(_prefetch_lyrics_song(song, song_id))
+        _prefetch_tasks.add(task)
+        task.add_done_callback(_prefetch_tasks.discard)
+
+
+async def _prefetch_lyrics_song(song, song_id):
+    try:
+        async with _lyrics_prefetch_semaphore:
+            await lyrics_lib.fetch_lyrics_async(song)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+    finally:
+        _prefetch_song_ids.discard(song_id)
 
 
 def request_repost():
@@ -222,14 +375,6 @@ def _voice_is_active():
     return vc is not None and (vc.is_playing() or vc.is_paused())
 
 
-def _loop_label():
-    if loop_mode == LOOP_PLAYLIST:
-        return "playlist"
-    if loop_mode == LOOP_SINGLE:
-        return "single song"
-    return "off"
-
-
 def build_panel_embed():
     song = song_management.get_song()
     if song is None:
@@ -239,7 +384,6 @@ def build_panel_embed():
                 description="The queue is stopped.",
                 color=discord.Color.blurple(),
             )
-            embed.set_footer(text=f"Loop: {_loop_label()}")
             return embed
         return None
     name = song.get("song_name") or "Unknown title"
@@ -250,7 +394,6 @@ def build_panel_embed():
             description=f"Next: **{name}** — {artist}",
             color=discord.Color.blurple(),
         )
-        embed.set_footer(text=f"Loop: {_loop_label()}")
         return embed
     embed = discord.Embed(
         title="Currently playing",
@@ -260,24 +403,44 @@ def build_panel_embed():
     progress = build_progress_line()
     if progress:
         embed.add_field(name="Progress", value=progress, inline=False)
-    embed.set_footer(text=f"Loop: {_loop_label()}")
+    if lyrics_enabled:
+        if _lyrics_loading or _lyrics_song_id != song.get("song_id"):
+            lyrics_text = lyrics_lib.LOADING_TEXT
+        elif _lyrics_result is not None:
+            lyrics_text = lyrics_lib.render_field(
+                _lyrics_result, _elapsed(), song.get("song_duration")
+            )
+        else:
+            lyrics_text = lyrics_lib.UNAVAILABLE_TEXT
+        embed.add_field(name="Lyrics", value=lyrics_text, inline=False)
     return embed
 
 async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
+    global _last_panel_signature
     while panel_message is not None or _panel_reposting:
         if panel_message is None:
             await asyncio.sleep(min(interval, 0.25))
             continue
-        embed = build_panel_embed()
-        message = panel_message
-        if embed is not None and message is not None:
-            try:
-                await message.edit(content=None, embed=embed)
-            except (discord.NotFound, discord.HTTPException):
-                # The panel may have just been reposted at the bottom.
-                if panel_message is message:
-                    break
-        await asyncio.sleep(interval)
+        async with refresh_lock:
+            message = panel_message
+            if message is not None:
+                embed = build_panel_embed()
+                if embed is not None:
+                    signature = _embed_signature(embed)
+                    if signature != _last_panel_signature:
+                        try:
+                            await message.edit(content=None, embed=embed)
+                            _last_panel_signature = signature
+                        except (discord.NotFound, discord.HTTPException):
+                            # The panel may have just been reposted at the bottom.
+                            if panel_message is message:
+                                break
+        if (lyrics_enabled and _lyrics_result is not None
+                and _lyrics_result.status == "ready"):
+            delay = min(interval, lyrics_lib.LYRICS_UPDATE_INTERVAL)
+        else:
+            delay = interval
+        await asyncio.sleep(delay)
 
 def build_queue_embed(page):
     pages = song_management.page_count()
@@ -360,6 +523,7 @@ async def start_playback(vc: discord.VoiceClient, offset=0.0, paused=False):
 
 async def refresh_panel(force=False):
     global panel_message, queue_message, queue_page, _force_repost, _panel_reposting
+    global _last_panel_signature
     async with refresh_lock:
         force_repost = force or _force_repost
         _force_repost = False
@@ -375,11 +539,13 @@ async def refresh_panel(force=False):
 
         panel_embed = build_panel_embed()
         if panel_embed is None:
+            _last_panel_signature = None
             await _delete_message(panel_message)
             await _delete_message(queue_message)
             panel_message = queue_message = None
             _remember_panel_ids()
             return
+        _last_panel_signature = _embed_signature(panel_embed)
 
         pages = song_management.page_count()
         queue_page = max(0, min(queue_page, pages - 1))
@@ -493,6 +659,7 @@ async def _play(vc, song, offset=0.0, paused=False):
         if progress_task is not None:
             progress_task.cancel()
             progress_task = None
+        _clear_lyrics()
         if channel is not None:
             try:
                 label = clip_text(song.get("song_name") or "unknown", 60)
@@ -512,18 +679,21 @@ async def _play(vc, song, offset=0.0, paused=False):
         vc.pause()
         mark_pause()
 
+    prepare_lyrics(song)
     await refresh_panel()
     if progress_task is not None:
         progress_task.cancel()
     progress_task = asyncio.create_task(update_progress(vc))
 
 async def remove_panel():
-    global panel_message, queue_message, queue_page
+    global panel_message, queue_message, queue_page, _last_panel_signature
     async with refresh_lock:
+        _clear_lyrics()
         await _delete_message(panel_message)
         await _delete_message(queue_message)
         panel_message = queue_message = None
         queue_page = 0
+        _last_panel_signature = None
         _remember_panel_ids()
 
 def reset_seek():
@@ -864,6 +1034,8 @@ async def on_songs_flushed(announcements, failures, generation=None):
             ]
             if still_queued or failures:
                 _queue_announcement(still_queued, failures)
+            if lyrics_enabled and still_queued:
+                _schedule_lyrics_prefetch([song for song, _ in still_queued])
         if vc is not None and not (vc.is_playing() or vc.is_paused()):
             await start_playback(vc)
         if vc is not None:

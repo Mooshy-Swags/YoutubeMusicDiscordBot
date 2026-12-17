@@ -38,8 +38,9 @@ Runtime files live in `data/` inside the repository by default:
 ```
 data/
 ├── music_cache/          # downloaded MP3s
+├── lyrics_cache/         # per-song LRCLIB lyrics JSON
 ├── playlist_cache.json   # queue, cursor and play counter
-├── player_state.json     # active channel, panel IDs, loop mode, queue page
+├── player_state.json     # active channel, panel IDs, loop mode, queue page, lyrics toggle
 └── music_trash.json      # removed songs awaiting their retention period
 ```
 
@@ -55,6 +56,7 @@ into the data directory automatically on startup.
 - `/pause`, `/resume`, `/skip`, `/previous`
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
 - `/toggleloop` — loop off / playlist / single track
+- `/refreshlyrics` — force re-fetch LRCLIB lyrics for every song in the queue
 - `/join`, `/reloadcommands`
 
 ## Configuration
@@ -112,6 +114,16 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | `PROGRESS_BAR_EMPTY` | `▱` | Character used for the empty part of the progress bar |
 | `ANNOUNCE_DEBOUNCE` | `0.75` | Seconds to group download announcements |
 | `PANEL_REPOST_DELAY` | `2.5` | Seconds before moving/refreshing the panel at the bottom |
+
+### Lyrics (LRCLIB)
+
+| Variable | Default | Description |
+|---|---|---|
+| `LYRICS_LINES` | `3` | Lines shown in the live lyrics window (odd, 1–9; even values round down) |
+| `LYRICS_UPDATE_INTERVAL` | `1.0` | Seconds between live lyrics/progress updates while synced lyrics are shown (min 0.5) |
+| `LYRICS_TIMEOUT` | `10` | Timeout in seconds for LRCLIB requests |
+
+The `📜` button next to the loop toggle enables live lyrics for the now-playing embed. Synced lyrics are fetched from LRCLIB, cached per song in `data/lyrics_cache/`, and reused offline; the active line is progressively bolded as it plays. Use `/refreshlyrics` to ignore existing files and force a fresh LRCLIB lookup for every queue song. Removed songs lose their cached lyrics when purged from the trash after `TRASH_RETENTION_HOURS`.
 
 Invalid, out-of-range, or empty values fall back to the defaults (or are
 clamped to their allowed range).

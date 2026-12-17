@@ -4,7 +4,7 @@ import math
 import os
 from datetime import datetime, timedelta, timezone
 
-from . import music
+from . import lyrics, music
 from .config import env_bool, env_int
 from .paths import PLAYLIST_CACHE as _PLAYLIST_CACHE_PATH
 from .paths import TRASH_FILE as _TRASH_FILE_PATH
@@ -169,6 +169,7 @@ def maybe_purge_trash():
                 music.delete_song(song_id)
             except OSError:
                 pass
+            lyrics.delete_lyrics(song_id)
             _trash_songs.pop(song_id, None)
             changed = True
             purged += 1
