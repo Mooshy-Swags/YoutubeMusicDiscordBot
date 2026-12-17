@@ -91,33 +91,6 @@ async def join(interaction: discord.Interaction, channel: discord.VoiceChannel =
         await target.connect()
         await interaction.response.send_message(f"Joined {target.name}")
 
-# TEST SOUND
-
-@bot.tree.command(name="faaah")
-async def playsound(interaction: discord.Interaction):
-    if not interaction.user.voice or not interaction.user.voice.channel:
-        await interaction.response.send_message("You must be in a voice channel!", ephemeral=True)
-        return
-
-    if not os.path.exists("faaah.mp3"):
-        await interaction.response.send_message("faaah.mp3 not found!", ephemeral=True)
-        return
-
-    voice_channel = interaction.user.voice.channel
-    vc = interaction.guild.voice_client
-    if vc is None:
-        vc = await voice_channel.connect()
-    elif vc.is_playing():
-        await interaction.response.send_message("Already playing audio!", ephemeral=True)
-        return
-
-    source = discord.FFmpegPCMAudio("faaah.mp3")
-    vc.play(source)
-
-    await interaction.response.send_message("Playing faaah.mp3!")
-
-
-
 
 @bot.tree.command(name="play")
 @discord.app_commands.describe(query="Queue/Play a Song or playlist URL or Youtube Song search")

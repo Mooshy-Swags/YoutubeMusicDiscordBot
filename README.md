@@ -55,7 +55,7 @@ into the data directory automatically on startup.
 - `/pause`, `/resume`, `/skip`, `/previous`
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
 - `/toggleloop` — loop off / playlist / single track
-- `/join`, `/faaah`, `/reloadcommands`
+- `/join`, `/reloadcommands`
 
 ## Configuration
 
