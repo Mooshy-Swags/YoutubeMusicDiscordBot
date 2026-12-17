@@ -4,11 +4,13 @@ import asyncio
 import json
 import os
 import re
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 
 from .config import env_float, env_int
 from .paths import LYRICS_DIR as _LYRICS_DIR_PATH
@@ -138,6 +140,71 @@ def _escape_markdown(text):
     return _MD_ESCAPE_RE.sub(r"\\\1", text)
 
 
+_JAPANESE_RE = re.compile(
+    r"[぀-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ]"
+)
+_kakasi_converter = None
+_kakasi_unavailable = False
+
+
+def _get_kakasi():
+    global _kakasi_converter, _kakasi_unavailable
+    if _kakasi_converter is not None or _kakasi_unavailable:
+        return _kakasi_converter
+    try:
+        import pykakasi
+        _kakasi_converter = pykakasi.kakasi()
+    except Exception as exc:
+        _kakasi_unavailable = True
+        print(f"[lyrics] pykakasi unavailable; Japanese romaji disabled: {exc!r}")
+    return _kakasi_converter
+
+
+def has_japanese(text):
+    return bool(isinstance(text, str) and _JAPANESE_RE.search(text))
+
+
+@lru_cache(maxsize=1024)
+def to_romaji(text):
+    """Return a romaji rendering for a Japanese lyric line, or ''."""
+    if not has_japanese(text):
+        return ""
+    converter = _get_kakasi()
+    if converter is None:
+        return ""
+    try:
+        items = converter.convert(text)
+    except Exception:
+        return ""
+    pieces = []
+    for item in items:
+        value = (item.get("hepburn") or item.get("romaji")
+                 or item.get("kunrei") or item.get("orig") or "")
+        value = str(value).strip()
+        if value:
+            pieces.append(value)
+    result = " ".join(pieces)
+    result = unicodedata.normalize("NFKC", result)
+    result = re.sub(r"\s+", " ", result).strip()
+    result = re.sub(r"\s+([,.!?:;])", r"\1", result)
+    return result
+
+
+def _bold_progress(text, fraction):
+    if fraction is None:
+        return _escape_markdown(text)
+    if fraction >= 1.0:
+        return f"**{_escape_markdown(text)}**"
+    chars = int(fraction * len(text))
+    if chars < 1:
+        chars = 1
+    if chars >= len(text):
+        return f"**{_escape_markdown(text)}**"
+    sung = _escape_markdown(text[:chars])
+    rest = _escape_markdown(text[chars:])
+    return f"**{sung}**{rest}"
+
+
 def _clip_field(text, limit=FIELD_LIMIT):
     """Clip rendered lyrics to Discord's field limit without breaking bold."""
     if len(text) <= limit:
@@ -201,29 +268,19 @@ def render_window(lines, elapsed, song_duration=None, window_lines=None):
     rendered = []
     for j in range(start, end):
         line = lines[j]
-        if j != index:
-            rendered.append(_escape_markdown(line.text))
-            continue
-        end_time = _line_end_time(lines, j, song_duration)
-        span = end_time - line.time
-        if span <= 0:
-            fraction = 1.0
-        else:
-            fraction = (elapsed - line.time) / span
-            fraction = max(0.0, min(1.0, fraction))
-        text = line.text
-        if fraction >= 1.0:
-            rendered.append(f"**{_escape_markdown(text)}**")
-        else:
-            chars = int(fraction * len(text))
-            if chars < 1:
-                chars = 1
-            if chars >= len(text):
-                rendered.append(f"**{_escape_markdown(text)}**")
+        fraction = None
+        if j == index:
+            end_time = _line_end_time(lines, j, song_duration)
+            span = end_time - line.time
+            if span <= 0:
+                fraction = 1.0
             else:
-                sung = _escape_markdown(text[:chars])
-                rest = _escape_markdown(text[chars:])
-                rendered.append(f"**{sung}**{rest}")
+                fraction = (elapsed - line.time) / span
+                fraction = max(0.0, min(1.0, fraction))
+        romaji = to_romaji(line.text)
+        if romaji:
+            rendered.append(_bold_progress(romaji, fraction))
+        rendered.append(_bold_progress(line.text, fraction))
     return _clip_field("\n".join(rendered))
 
 
@@ -345,26 +402,41 @@ def delete_lyrics(song_id):
 # LRCLIB lookup
 # ---------------------------------------------------------------------------
 
-_BRACKET_RE = re.compile(r"\s*[\(\[\{【]\s*([^\)\]\}】]*)\s*[\)\]\}】]\s*")
+_BRACKET_RE = re.compile(
+    r"\s*[\(\[\{【「『〈《〔]\s*([^\)\]\}】」』〉》〕]*)\s*[\)\]\}】」』〉》〕]\s*"
+)
 _TRACK_NOISE = (
     "official", "video", "audio", "lyric", "lyrics", "mv", "m/v",
     "music video", "visualizer", "visualiser", "hd", "4k", "8k",
     "remaster", "remastered", "color coded", "color-coded", "eng sub",
+    "公式", "オフィシャル", "ミュージックビデオ", "ミュージック・ビデオ",
+    "リリックビデオ", "リリック・ビデオ", "リリック", "歌詞付き",
+    "歌詞あり", "歌詞", "動画", "高画質", "高音質", "フルバージョン",
 )
 _TRAILING_NOISE_RE = re.compile(
-    r"\s*(?:[-–—|:]\s*)?(?:official\s+(?:music\s+)?(?:video|audio|lyric\s+video)|"
-    r"lyric\s+video|music\s+video|visualizer)\s*$",
+    r"\s*(?:[-–—|:／/]\s*)?(?:"
+    r"official\s+(?:music\s+)?(?:video|audio|lyric\s+video)|"
+    r"lyric\s+video|music\s+video|visualizer|visualiser|mv|m/v|"
+    r"公式\s*(?:mv|music\s*video|ミュージックビデオ|ミュージック・ビデオ|"
+    r"動画|オーディオ|音源)?|"
+    r"オフィシャル\s*(?:mv|music\s*video|ミュージックビデオ|"
+    r"ミュージック・ビデオ|動画)?|"
+    r"ミュージックビデオ|ミュージック・ビデオ|リリックビデオ|"
+    r"リリック・ビデオ|歌詞付き|歌詞あり|歌詞|full\s*ver\.?|short\s*ver\.?"
+    r")\s*$",
     re.IGNORECASE,
 )
+_QUOTED_TITLE_RE = re.compile(r"^.+?[「『](.+?)[」』]\s*$")
+_TITLE_SEPARATOR_RE = re.compile(r"\s+[-–—/]\s+|\s*[|｜]\s*")
 
 
 def _is_track_noise(body):
-    lowered = body.lower()
+    lowered = body.casefold()
     return any(word in lowered for word in _TRACK_NOISE)
 
 
 def clean_track_name(title):
-    value = str(title or "").strip()
+    value = unicodedata.normalize("NFKC", str(title or "")).strip()
     if not value:
         return ""
     previous = None
@@ -374,12 +446,14 @@ def clean_track_name(title):
             lambda m: "" if _is_track_noise(m.group(1)) else m.group(0), value
         )
         value = _TRAILING_NOISE_RE.sub("", value)
-        value = value.strip(" -–—|")
+        value = value.strip(" -–—|:／/")
     return re.sub(r"\s+", " ", value).strip()
 
 
 def clean_artist_name(artist):
-    value = str(artist or "").strip()
+    if isinstance(artist, (list, tuple)):
+        artist = ", ".join(str(item) for item in artist if item)
+    value = unicodedata.normalize("NFKC", str(artist or "")).strip()
     if not value:
         return ""
     original = value
@@ -387,6 +461,15 @@ def clean_artist_name(artist):
     value = re.sub(
         r"\s*Official\s+YouTube\s+Channel\s*$", "", value, flags=re.IGNORECASE
     )
+    value = re.sub(
+        r"\s*公式\s*(?:YouTube\s*)?チャンネル\s*$",
+        "", value, flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\s*オフィシャル\s*(?:YouTube\s*)?チャンネル\s*$",
+        "", value, flags=re.IGNORECASE,
+    )
+    value = re.sub(r"\s*公式\s*$", "", value)
     value = re.sub(r"\s*VEVO\s*$", "", value, flags=re.IGNORECASE)
     value = re.sub(r"\s+", " ", value).strip()
     return value or original
@@ -398,7 +481,7 @@ def _strip_artist_prefix(track, artist):
         return track
     if track.casefold().startswith(artist.casefold()):
         rest = track[len(artist):]
-        match = re.match(r"\s*[-–—|:]\s*(.+)", rest)
+        match = re.match(r"\s*[-–—|:／/]\s*(.+)", rest)
         if match:
             stripped = match.group(1).strip()
             if stripped:
@@ -406,21 +489,132 @@ def _strip_artist_prefix(track, artist):
     return track
 
 
-def extract_query_metadata(song):
+def _extract_quoted_title(track):
+    match = _QUOTED_TITLE_RE.match(str(track or "").strip())
+    if match:
+        inner = match.group(1).strip()
+        if inner:
+            return inner
+    return ""
+
+
+def _add_unique(values, value):
+    value = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not value:
+        return False
+    if any(existing.casefold() == value.casefold() for existing in values):
+        return False
+    values.append(value)
+    return True
+
+
+_TITLE_ARTIST_NOISE = (
+    "アニメ", "オープニング", "エンディング", "主題歌", "挿入歌",
+    "ノンクレジット", "映像", "キャラクター",
+)
+
+
+def _artist_from_title(title):
+    value = unicodedata.normalize("NFKC", str(title or "")).strip()
+    if not value:
+        return ""
+    matches = list(re.finditer(r"[「『]([^」』]+)[」』]", value))
+    if not matches:
+        return ""
+    prefix = value[:matches[-1].start()].strip()
+    if not prefix:
+        return ""
+    parts = re.split(r"\s*[|｜/／]\s*", prefix)
+    candidate = parts[-1].strip(" -–—:：")
+    if not candidate or len(candidate) > 50:
+        return ""
+    lowered = candidate.casefold()
+    if any(word in lowered for word in _TITLE_ARTIST_NOISE):
+        return ""
+    return clean_artist_name(candidate)
+
+
+def _artist_variants(song):
+    variants = []
+    meta_artist = clean_artist_name(song.get("song_artist_meta"))
+    if meta_artist:
+        _add_unique(variants, meta_artist)
+    title_artist = _artist_from_title(clean_track_name(song.get("song_name")))
+    if title_artist:
+        _add_unique(variants, title_artist)
+    channel_artist = clean_artist_name(song.get("song_artist"))
+    if channel_artist:
+        _add_unique(variants, channel_artist)
+    base = list(variants)
+    for artist in base:
+        parts = re.split(
+            r"\s*(?:/|／|,|、|&|×|\bfeat\.?\b|\bft\.?\b)\s*",
+            artist,
+            flags=re.IGNORECASE,
+        )
+        for part in parts:
+            part = clean_artist_name(part)
+            if part and part.casefold() != artist.casefold():
+                _add_unique(variants, part)
+    return variants
+
+
+def _track_variants(song, artists):
+    variants = []
+    if song.get("song_track"):
+        _add_unique(variants, clean_track_name(song.get("song_track")))
+    title = clean_track_name(song.get("song_name"))
+    if title:
+        for artist in artists:
+            stripped = _strip_artist_prefix(title, artist)
+            if stripped != title:
+                _add_unique(variants, stripped)
+        quoted = _extract_quoted_title(title)
+        if quoted:
+            _add_unique(variants, quoted)
+        separators = list(_TITLE_SEPARATOR_RE.finditer(title))
+        if separators:
+            tail = title[separators[-1].end():].strip()
+            _add_unique(variants, tail)
+        _add_unique(variants, title)
+    return variants
+
+
+def extract_query_variants(song):
     if not isinstance(song, dict):
-        return LyricsQuery()
-    raw_track = song.get("song_track") or song.get("song_name") or ""
-    raw_artist = song.get("song_artist_meta") or song.get("song_artist") or ""
-    track = clean_track_name(raw_track)
-    artist = clean_artist_name(raw_artist)
-    if not song.get("song_track"):
-        track = _strip_artist_prefix(track, artist)
-    return LyricsQuery(
-        track=track,
-        artist=artist,
-        album=str(song.get("song_album") or "").strip(),
-        duration=_to_float(song.get("song_duration")),
-    )
+        return []
+    album = unicodedata.normalize(
+        "NFKC", str(song.get("song_album") or "")
+    ).strip()
+    duration = _to_float(song.get("song_duration"))
+    artists = _artist_variants(song)
+    tracks = _track_variants(song, artists)
+    if not tracks:
+        return []
+    queries = []
+    seen = set()
+
+    def add(track, artist):
+        key = (track.casefold(), artist.casefold())
+        if key in seen:
+            return
+        seen.add(key)
+        queries.append(LyricsQuery(
+            track=track, artist=artist, album=album, duration=duration
+        ))
+
+    for track in tracks:
+        if artists:
+            for artist in artists:
+                add(track, artist)
+        else:
+            add(track, "")
+    return queries
+
+
+def extract_query_metadata(song):
+    variants = extract_query_variants(song)
+    return variants[0] if variants else LyricsQuery()
 
 
 def _request_json(url, timeout=None):
@@ -448,8 +642,26 @@ def _build_url(path, params):
     return f"{LRCLIB_BASE}{path}?{urllib.parse.urlencode(params)}"
 
 
+def _fold_kana(char):
+    code = ord(char)
+    if 0x30A1 <= code <= 0x30F6:
+        return chr(code - 0x60)
+    return char
+
+
 def _normalize_match_text(value):
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+    normalized = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    parts = []
+    pending_space = False
+    for char in normalized:
+        if char.isalnum():
+            if pending_space and parts:
+                parts.append(" ")
+            parts.append(_fold_kana(char))
+            pending_space = False
+        else:
+            pending_space = True
+    return "".join(parts).strip()
 
 
 def _record_to_result(record):
@@ -490,27 +702,28 @@ def _candidate_score(record, query):
     has_synced = isinstance(synced, str) and bool(synced.strip())
     if not has_synced and not record.get("instrumental"):
         return None
-    score = 0.0
-    record_duration = _to_float(record.get("duration"))
-    if query.duration > 0 and record_duration > 0:
-        delta = abs(record_duration - query.duration)
-        if delta > 20:
-            return None
-        score -= delta
+    text_score = 0.0
     record_track = _normalize_match_text(record.get("trackName"))
     query_track = _normalize_match_text(query.track)
     if query_track and record_track:
         if record_track == query_track:
-            score += 10
+            text_score += 12
         elif query_track in record_track or record_track in query_track:
-            score += 5
+            text_score += 6
     record_artist = _normalize_match_text(record.get("artistName"))
     query_artist = _normalize_match_text(query.artist)
     if query_artist and record_artist:
         if record_artist == query_artist:
-            score += 6
+            text_score += 8
         elif query_artist in record_artist or record_artist in query_artist:
-            score += 3
+            text_score += 4
+    score = text_score * 10
+    record_duration = _to_float(record.get("duration"))
+    if query.duration > 0 and record_duration > 0:
+        delta = abs(record_duration - query.duration)
+        if delta > 90 and text_score < 12:
+            return None
+        score -= min(delta, 60)
     if has_synced:
         score += 2
     else:
@@ -531,17 +744,58 @@ def _pick_candidate(candidates, query):
     return best
 
 
-def _lookup_record_sync(song):
-    query = extract_query_metadata(song)
-    if not query.track:
-        return None
+def _pick_for_queries(candidates, queries):
+    best = None
+    best_score = None
+    for record in candidates:
+        score = None
+        for query in queries:
+            value = _candidate_score(record, query)
+            if value is not None and (score is None or value > score):
+                score = value
+        if score is not None and (best_score is None or score > best_score):
+            best = record
+            best_score = score
+    return best
 
-    if query.track and query.artist and query.album and query.duration > 0:
+
+def _is_strong_match(record, query):
+    if not isinstance(record, dict):
+        return False
+    synced = record.get("syncedLyrics")
+    if not (isinstance(synced, str) and synced.strip()) \
+            and not record.get("instrumental"):
+        return False
+    record_track = _normalize_match_text(record.get("trackName"))
+    query_track = _normalize_match_text(query.track)
+    if not record_track or not query_track or record_track != query_track:
+        return False
+    record_artist = _normalize_match_text(record.get("artistName"))
+    query_artist = _normalize_match_text(query.artist)
+    if query_artist and record_artist:
+        if not (record_artist == query_artist
+                or query_artist in record_artist
+                or record_artist in query_artist):
+            return False
+    record_duration = _to_float(record.get("duration"))
+    if query.duration > 0 and record_duration > 0:
+        if abs(record_duration - query.duration) > 45:
+            return False
+    return True
+
+
+def _lookup_record_sync(song):
+    queries = extract_query_variants(song)
+    if not queries:
+        return None
+    primary = queries[0]
+
+    if primary.track and primary.artist and primary.album and primary.duration > 0:
         exact = _request_json(_build_url("/get", {
-            "track_name": query.track,
-            "artist_name": query.artist,
-            "album_name": query.album,
-            "duration": int(round(query.duration)),
+            "track_name": primary.track,
+            "artist_name": primary.artist,
+            "album_name": primary.album,
+            "duration": int(round(primary.duration)),
         }))
         if isinstance(exact, dict):
             result = _record_to_result(exact)
@@ -549,33 +803,76 @@ def _lookup_record_sync(song):
                 return result
 
     candidates = []
-    if query.artist:
-        data = _request_json(_build_url("/search", {
-            "track_name": query.track,
-            "artist_name": query.artist,
-        }))
+
+    def add_records(data):
         if isinstance(data, list):
             candidates.extend(data)
-        else:
-            single = _record_to_result(data) if isinstance(data, dict) else None
-            if single is not None:
-                candidates.append(data)
+        elif isinstance(data, dict):
+            candidates.append(data)
 
-    best = _pick_candidate(candidates, query)
+    def has_strong(candidate):
+        return candidate is not None and any(
+            _is_strong_match(candidate, query) for query in queries
+        )
+
+    search_queries = []
+    seen_search = set()
+    for query in queries:
+        if not query.track:
+            continue
+        key = (query.track.casefold(), query.artist.casefold())
+        if key in seen_search:
+            continue
+        seen_search.add(key)
+        search_queries.append(query)
+        if len(search_queries) >= 4:
+            break
+
+    for query in search_queries:
+        params = {"track_name": query.track}
+        if query.artist:
+            params["artist_name"] = query.artist
+        add_records(_request_json(_build_url("/search", params)))
+        best = _pick_for_queries(candidates, queries)
+        if has_strong(best):
+            result = _record_to_result(best)
+            if result is not None and result.status in ("ready", "instrumental"):
+                return result
+
+    # Free-text search fallback with the primary and an alternate query.
+    q_strings = []
+    seen_q = set()
+    for query in queries[:3]:
+        text = f"{query.track} {query.artist}".strip()
+        key = text.casefold()
+        if text and key not in seen_q:
+            seen_q.add(key)
+            q_strings.append(text)
+        if len(q_strings) >= 2:
+            break
+    for text in q_strings:
+        add_records(_request_json(_build_url("/search", {"q": text})))
+        best = _pick_for_queries(candidates, queries)
+        if has_strong(best):
+            result = _record_to_result(best)
+            if result is not None and result.status in ("ready", "instrumental"):
+                return result
+
+    # Last resort: search by track title alone, which helps when the artist
+    # is credited differently (e.g. English metadata vs a Japanese credit).
+    if primary.track and primary.track.casefold() not in seen_q:
+        add_records(_request_json(_build_url("/search", {"q": primary.track})))
+        best = _pick_for_queries(candidates, queries)
+        if has_strong(best):
+            result = _record_to_result(best)
+            if result is not None and result.status in ("ready", "instrumental"):
+                return result
+
+    best = _pick_for_queries(candidates, queries)
     if best is not None:
         result = _record_to_result(best)
         if result is not None and result.status in ("ready", "instrumental"):
             return result
-
-    query_string = f"{query.track} {query.artist}".strip()
-    if query_string:
-        data = _request_json(_build_url("/search", {"q": query_string}))
-        if isinstance(data, list):
-            best = _pick_candidate(data, query)
-            if best is not None:
-                result = _record_to_result(best)
-                if result is not None and result.status in ("ready", "instrumental"):
-                    return result
     return None
 
 
