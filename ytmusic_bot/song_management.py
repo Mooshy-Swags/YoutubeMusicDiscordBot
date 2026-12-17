@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from . import music
+from .config import env_bool, env_int
 from .paths import PLAYLIST_CACHE as _PLAYLIST_CACHE_PATH
 from .paths import TRASH_FILE as _TRASH_FILE_PATH
 
@@ -15,13 +16,16 @@ songs_played = 0
 queue_generation = 0
 
 class _DownloadState:
-    __slots__ = ("song_id", "ready", "failed", "geo", "cancelled", "event")
+    __slots__ = ("song_id", "ready", "failed", "geo", "cancelled",
+                 "error_code", "error_reason", "event")
     def __init__(self, song_id):
         self.song_id = song_id
         self.ready = False
         self.failed = False
         self.geo = False
         self.cancelled = False
+        self.error_code = None
+        self.error_reason = None
         self.event = asyncio.Event()
 
 pending_songs = []
@@ -31,23 +35,16 @@ _song_locks = {}
 _flush_hook = None
 _download_hook = None
 
-MAX_CACHE = 5
-MAX_DISPLAY = 10
-
-try:
-    MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "3")))
-except ValueError:
-    MAX_CONCURRENT_DOWNLOADS = 3
+MAX_CACHE = env_int("MAX_CACHE", 5, 1)
+MAX_DISPLAY = env_int("MAX_DISPLAY", 10, 1, 25)
+MAX_CONCURRENT_DOWNLOADS = env_int("MAX_CONCURRENT_DOWNLOADS", 3, 1)
 _download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
-CLEAR_CACHE = os.getenv("CLEAR_CACHE", "FALSE").strip().lower() in ("1", "true", "yes", "on")
+CLEAR_CACHE = env_bool("CLEAR_CACHE", False)
 
 PLAYLIST_CACHE = str(_PLAYLIST_CACHE_PATH)
 TRASH_FILE = str(_TRASH_FILE_PATH)
-try:
-    TRASH_RETENTION_HOURS = max(1, int(os.getenv("TRASH_RETENTION_HOURS", "72")))
-except ValueError:
-    TRASH_RETENTION_HOURS = 72
+TRASH_RETENTION_HOURS = env_int("TRASH_RETENTION_HOURS", 72, 1)
 _HOUR_FORMAT = "%Y-%m-%dT%H:00:00Z"
 _trash_songs = {}
 _trash_last_check = None
@@ -313,11 +310,23 @@ async def _start_download(state, url, expected_duration=None):
             state.ready = ok
             if not ok:
                 state.failed = True
-    except music.GeoBlockedError:
+                state.error_code = state.error_code or "DOWNLOAD_FAILED"
+                state.error_reason = state.error_reason or "Download failed."
+    except music.GeoBlockedError as exc:
         state.failed = True
         state.geo = True
-    except Exception:
+        state.error_code = "GEO_BLOCKED"
+        state.error_reason = (music.clean_error_message(exc)
+                              or "The video is not available in this region.")
+    except music.DownloadFailedError as exc:
         state.failed = True
+        state.error_code = exc.code or "DOWNLOAD_FAILED"
+        state.error_reason = exc.reason or "Download failed."
+    except Exception as exc:
+        state.failed = True
+        state.error_code = "INTERNAL_ERROR"
+        state.error_reason = (music.clean_error_message(exc)
+                              or exc.__class__.__name__)
     if state.cancelled:
         await _discard_cancelled(state)
     state.event.set()
@@ -403,7 +412,13 @@ async def _try_flush():
             if entry["song_id"] not in still_pending_ids:
                 _known_downloads.pop(entry["song_id"], None)
             if state.failed:
-                failures.append((entry["song"], state.geo, entry.get("from_playlist", False)))
+                failures.append((
+                    entry["song"],
+                    state.geo,
+                    entry.get("from_playlist", False),
+                    state.error_code or ("GEO_BLOCKED" if state.geo else "DOWNLOAD_FAILED"),
+                    state.error_reason,
+                ))
                 continue
             info = entry["song"]
             number = songs_played + len(songs_queue) + 1
@@ -454,10 +469,11 @@ async def add(query):
     global songs_queue, id_queue
     try:
         if music.is_playlist_url(query):
-            title, entries = await asyncio.to_thread(music.get_playlist_info, query)
+            title, entries, cover = await asyncio.to_thread(music.get_playlist_info, query)
             for song_info, song_id, url in entries:
                 await _enqueue(song_info, song_id, url, from_playlist=True)
-            return {"playlist": True, "playlist_name": title, "count": len(entries)}
+            return {"playlist": True, "playlist_name": title, "count": len(entries),
+                    "playlist_cover": cover}
 
         if not ("youtube.com" in query or "youtu.be" in query):
             options = await asyncio.to_thread(music.search, query)

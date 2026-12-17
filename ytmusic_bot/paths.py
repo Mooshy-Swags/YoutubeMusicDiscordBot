@@ -6,21 +6,15 @@ location can be overridden with the ``BOT_DATA_DIR`` environment variable
 from the old flat layout are migrated into the data directory on import.
 """
 
-import os
 import shutil
 from pathlib import Path
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except Exception:
-    pass
+from .config import env_str
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent
 
-_data_setting = os.getenv("BOT_DATA_DIR")
+_data_setting = env_str("BOT_DATA_DIR", None)
 if _data_setting:
     DATA_DIR = Path(_data_setting).expanduser()
     if not DATA_DIR.is_absolute():

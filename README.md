@@ -59,12 +59,62 @@ into the data directory automatically on startup.
 
 ## Configuration
 
-`DISCORD_TOKEN` is required. Optional environment variables:
+All settings can be set in `.env` (copy `.env.example`) or the process
+environment. `DISCORD_TOKEN` is required; everything else has a default.
 
-- `BOT_DATA_DIR` — runtime data directory (default `data`)
-- `MAX_CONCURRENT_DOWNLOADS` — parallel downloads (default `3`)
-- `CLEAR_CACHE` — trim old songs from playback with a 5-song lookback
-- `TRASH_RETENTION_HOURS` — how long removed songs stay on disk (default `72`)
+### Runtime data
+
+| Variable | Default | Description |
+|---|---|---|
+| `DISCORD_TOKEN` | — | Discord bot token (required) |
+| `BOT_DATA_DIR` | `data` | Runtime data directory; absolute or relative to the repository root |
+
+### Queue and downloads
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_CONCURRENT_DOWNLOADS` | `3` | Maximum parallel downloads (min 1) |
+| `MAX_CACHE` | `5` | Lookback window for `CLEAR_CACHE`; also the max songs listed individually in a batch announcement |
+| `MAX_DISPLAY` | `10` | Songs shown per queue page (1–25) |
+| `CLEAR_CACHE` | `FALSE` | Trim old songs from playback with the `MAX_CACHE` lookback |
+| `TRASH_RETENTION_HOURS` | `72` | Hours removed songs stay on disk before purge |
+| `SEARCH_LIMIT` | `5` | Search results offered in `/play` (1–25) |
+
+### yt-dlp and audio
+
+| Variable | Default | Description |
+|---|---|---|
+| `YTDLP_FORMAT` | `bestaudio/best` | yt-dlp format selector |
+| `AUDIO_QUALITY` | `2` | FFmpeg MP3 quality (`-q:a` value) |
+| `SOCKET_TIMEOUT` | `30` | Network socket timeout in seconds for downloads/search/playlists |
+| `REGION_CHECK_TIMEOUT` | `15` | Timeout in seconds for the region-block watch-page check |
+
+### Download integrity checks
+
+| Variable | Default | Description |
+|---|---|---|
+| `MIN_AUDIO_BYTES` | `4096` | Minimum plausible MP3 size |
+| `AUDIO_CHECK_BYTES` | `16384` | Header window scanned for MP3 frames |
+| `AUDIO_FRAME_SEARCH_BYTES` | `256` | Leading window searched for the first frame |
+| `MIN_ASSUMED_BPS` | `4000` | Conservative bitrate floor used with the song's expected duration |
+| `MAX_DURATION_FLOOR_BYTES` | `2097152` | Cap on the duration-based minimum file size (2 MiB) |
+
+### UI and timing
+
+| Variable | Default | Description |
+|---|---|---|
+| `COMMAND_PREFIX` | `!` | Prefix for text commands (slash commands are unaffected) |
+| `SEEK_STEP` | `15` | Seconds moved by the `⏪` / `⏩` buttons |
+| `SEARCH_VIEW_TIMEOUT` | `300` | Seconds before a search-results menu expires |
+| `QUEUE_PAGE_WINDOW` | `5` | Number of page buttons (odd, 1–5; even values round down) |
+| `PROGRESS_UPDATE_INTERVAL` | `2.5` | Seconds between progress-bar updates |
+| `PROGRESS_BAR_FILLED` | `▰` | Character used for the filled part of the progress bar |
+| `PROGRESS_BAR_EMPTY` | `▱` | Character used for the empty part of the progress bar |
+| `ANNOUNCE_DEBOUNCE` | `0.75` | Seconds to group download announcements |
+| `PANEL_REPOST_DELAY` | `2.5` | Seconds before moving/refreshing the panel at the bottom |
+
+Invalid, out-of-range, or empty values fall back to the defaults (or are
+clamped to their allowed range).
 
 ## Notes
 

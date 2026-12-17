@@ -5,11 +5,13 @@ from dotenv import load_dotenv
 import os
 
 from . import song_management, player, controls
+from .config import env_str
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+COMMAND_PREFIX = env_str("COMMAND_PREFIX", "!")
+bot = commands.Bot(command_prefix=COMMAND_PREFIX, intents=discord.Intents.default())
 
 
 async def _global_interaction_check(interaction: discord.Interaction):
@@ -17,6 +19,7 @@ async def _global_interaction_check(interaction: discord.Interaction):
         song_management.maybe_purge_trash()
     except Exception as e:
         print(f"[trash] purge check failed: {e!r}")
+    player.schedule_panel_repost()
     return True
 
 
@@ -29,6 +32,7 @@ async def _global_prefix_check(ctx):
         song_management.maybe_purge_trash()
     except Exception as e:
         print(f"[trash] purge check failed: {e!r}")
+    player.schedule_panel_repost()
     return True
 
 NOT_IN_VC = "The bot is currently not in a voice channel."
@@ -90,6 +94,7 @@ async def join(interaction: discord.Interaction, channel: discord.VoiceChannel =
     else:
         await target.connect()
         await interaction.response.send_message(f"Joined {target.name}")
+    player.schedule_panel_repost()
 
 
 @bot.tree.command(name="play")
@@ -131,10 +136,10 @@ async def play(interaction: discord.Interaction, query: str):
         if count == 0:
             await msg.edit(content="That playlist has no downloadable songs.")
             return
-        if playlist_name:
-            await msg.edit(content=f"Found playlist `{playlist_name}` ({count} songs). Downloading now.")
-        else:
-            await msg.edit(content=f"Found playlist ({count} songs). Downloading now.")
+        embed = player.build_playlist_embed(
+            playlist_name, count, song_info.get("playlist_cover")
+        )
+        await msg.edit(content=None, embed=embed)
 
     else:
         name = song_info.get("song_name") or "Unknown title"
@@ -164,7 +169,7 @@ async def queue(interaction: discord.Interaction):
         await interaction.response.send_message(message)
         return
 
-    await interaction.response.defer()
+    await interaction.response.send_message("Queue panel refreshed.", ephemeral=True)
     player.request_repost()
     await player.refresh_panel()
 
@@ -400,6 +405,7 @@ async def reloadcommands(interaction: discord.Interaction):
         bot.tree.copy_global_to(guild=guild)
         await bot.tree.sync(guild=guild)
     await interaction.followup.send("All commands wiped and re-synced.", ephemeral=True)
+    player.schedule_panel_repost()
 
 @bot.tree.command(name="previous")
 async def previous(interaction: discord.Interaction):

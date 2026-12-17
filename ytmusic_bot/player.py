@@ -5,6 +5,7 @@ import time
 import discord
 
 from . import music, song_management
+from .config import env_float, env_int, env_str
 from .controls import ControlView, QueueView, SearchView
 from .paths import PLAYER_STATE as _PLAYER_STATE_PATH
 
@@ -15,6 +16,8 @@ seek_next = False
 seek_start = False
 seek_end = False
 seek_target = None
+seek_position = None
+seek_paused = False
 _force_repost = False
 panel_message = None
 queue_message = None
@@ -29,7 +32,9 @@ _saved_channel_id = None
 _saved_panel_message_id = None
 _saved_queue_message_id = None
 
-ANNOUNCE_DEBOUNCE = 0.75
+ANNOUNCE_DEBOUNCE = env_float("ANNOUNCE_DEBOUNCE", 0.75, 0.05)
+PROGRESS_UPDATE_INTERVAL = env_float("PROGRESS_UPDATE_INTERVAL", 2.5, 0.25)
+SEEK_STEP = env_int("SEEK_STEP", 15, 1)
 _announce_buffer = []
 _announce_task = None
 
@@ -119,18 +124,55 @@ def request_repost():
     global _force_repost
     _force_repost = True
 
+
+PANEL_REPOST_DELAY = env_float("PANEL_REPOST_DELAY", 2.5, 0.1)
+_panel_repost_pending = False
+_panel_repost_task = None
+_panel_reposting = False
+
+
+def schedule_panel_repost():
+    """Move the control/queue panel to the bottom after activity settles."""
+    global _panel_repost_pending, _panel_repost_task
+    if channel is None:
+        return
+    _panel_repost_pending = True
+    if _panel_repost_task is None:
+        _panel_repost_task = asyncio.create_task(_panel_repost_loop())
+
+
+async def _panel_repost_loop():
+    global _panel_repost_pending, _panel_repost_task
+    try:
+        while True:
+            await asyncio.sleep(PANEL_REPOST_DELAY)
+            if song_management.pending_count() > 0:
+                # Don't move the panel while downloads are in flight; just
+                # keep the request pending and poll cheaply.
+                _panel_repost_pending = True
+                continue
+            _panel_repost_pending = False
+            try:
+                await refresh_panel(force=True)
+            except Exception as e:
+                print(f"[player] panel repost failed: {e!r}")
+            if not _panel_repost_pending:
+                break
+    finally:
+        _panel_repost_task = None
+
 play_started = None
 paused_total = 0.0
 paused_at = None
 progress_task = None
 _starting_playback = False
 
-UNIT = "▰"
-EMPTY = "▱"
+UNIT = env_str("PROGRESS_BAR_FILLED", "▰")
+EMPTY = env_str("PROGRESS_BAR_EMPTY", "▱")
 
-def _start_timer():
+def _start_timer(offset=0.0):
     global play_started, paused_total, paused_at
-    play_started = time.monotonic()
+    play_started = time.monotonic() - max(0.0, offset)
     paused_total = 0.0
     paused_at = None
 
@@ -180,31 +222,61 @@ def _voice_is_active():
     return vc is not None and (vc.is_playing() or vc.is_paused())
 
 
-def build_panel_text():
+def _loop_label():
+    if loop_mode == LOOP_PLAYLIST:
+        return "playlist"
+    if loop_mode == LOOP_SINGLE:
+        return "single song"
+    return "off"
+
+
+def build_panel_embed():
     song = song_management.get_song()
     if song is None:
         if song_management.songs_queue:
-            return "Nothing currently playing."
+            embed = discord.Embed(
+                title="Nothing currently playing",
+                description="The queue is stopped.",
+                color=discord.Color.blurple(),
+            )
+            embed.set_footer(text=f"Loop: {_loop_label()}")
+            return embed
         return None
     name = song.get("song_name") or "Unknown title"
     artist = song.get("song_artist") or "Unknown artist"
     if not _voice_is_active():
-        return f"Nothing currently playing. Next: `{name}` by `{artist}`"
-    text = f"Currently playing: `{name}` by `{artist}`"
+        embed = discord.Embed(
+            title="Nothing currently playing",
+            description=f"Next: **{name}** — {artist}",
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text=f"Loop: {_loop_label()}")
+        return embed
+    embed = discord.Embed(
+        title="Currently playing",
+        description=f"**{name}** — {artist}",
+        color=discord.Color.green(),
+    )
     progress = build_progress_line()
     if progress:
-        text += "\n" + progress
-    return text
+        embed.add_field(name="Progress", value=progress, inline=False)
+    embed.set_footer(text=f"Loop: {_loop_label()}")
+    return embed
 
-async def update_progress(vc, interval=2.5):
-    global panel_message
-    while panel_message is not None:
-        text = build_panel_text()
-        if text is not None:
+async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
+    while panel_message is not None or _panel_reposting:
+        if panel_message is None:
+            await asyncio.sleep(min(interval, 0.25))
+            continue
+        embed = build_panel_embed()
+        message = panel_message
+        if embed is not None and message is not None:
             try:
-                await panel_message.edit(content=text)
+                await message.edit(content=None, embed=embed)
             except (discord.NotFound, discord.HTTPException):
-                break
+                # The panel may have just been reposted at the bottom.
+                if panel_message is message:
+                    break
         await asyncio.sleep(interval)
 
 def build_queue_embed(page):
@@ -245,16 +317,20 @@ async def _render_download():
             return
         remaining = await song_management.download_progress()
         if remaining is None:
+            had_progress = download_message is not None
             if download_message is not None:
                 await _delete_message(download_message)
                 download_message = None
             download_text = None
+            if had_progress:
+                schedule_panel_repost()
             return
         text = f"**Downloading queue:** {remaining} song(s) still downloading"
         if text == download_text and download_message is not None:
             return
         if download_message is None:
             download_message = await channel.send(text)
+            schedule_panel_repost()
         else:
             try:
                 await download_message.edit(content=text)
@@ -269,7 +345,7 @@ async def on_download_progress():
     except Exception as e:
         print(f"[player] download progress error: {e!r}")
 
-async def start_playback(vc: discord.VoiceClient):
+async def start_playback(vc: discord.VoiceClient, offset=0.0, paused=False):
     global _starting_playback
     if _starting_playback:
         return
@@ -278,21 +354,27 @@ async def start_playback(vc: discord.VoiceClient):
         return
     _starting_playback = True
     try:
-        await _play(vc, song)
+        await _play(vc, song, offset=offset, paused=paused)
     finally:
         _starting_playback = False
 
-async def refresh_panel():
-    global panel_message, queue_message, queue_page, _force_repost
+async def refresh_panel(force=False):
+    global panel_message, queue_message, queue_page, _force_repost, _panel_reposting
     async with refresh_lock:
-        force_repost = _force_repost
+        force_repost = force or _force_repost
         _force_repost = False
 
         if channel is None:
             return
 
-        text = build_panel_text()
-        if text is None:
+        if force_repost and song_management.pending_count() > 0:
+            # Commands/restores during a download batch must not teleport the
+            # panel; update it in place and move it once downloads finish.
+            force_repost = False
+            schedule_panel_repost()
+
+        panel_embed = build_panel_embed()
+        if panel_embed is None:
             await _delete_message(panel_message)
             await _delete_message(queue_message)
             panel_message = queue_message = None
@@ -310,22 +392,26 @@ async def refresh_panel():
             panel_message = None
             queue_message = None
             try:
-                panel_message = await channel.send(text, view=panel_view)
+                panel_message = await channel.send(embed=panel_embed, view=panel_view)
                 queue_message = await channel.send(embed=embed, view=queue_view)
             except Exception as e:
                 print(f"[player] panel send failed: {e!r}")
             _remember_panel_ids()
 
         if force_repost:
-            await _delete_message(panel_message)
-            await _delete_message(queue_message)
-            panel_message = queue_message = None
-            await post_panels()
+            _panel_reposting = True
+            try:
+                await _delete_message(panel_message)
+                await _delete_message(queue_message)
+                panel_message = queue_message = None
+                await post_panels()
+            finally:
+                _panel_reposting = False
             return
 
         if panel_message is not None:
             try:
-                await panel_message.edit(content=text, view=panel_view)
+                await panel_message.edit(content=None, embed=panel_embed, view=panel_view)
             except (discord.NotFound, discord.HTTPException):
                 panel_message = None
         if queue_message is not None:
@@ -338,10 +424,14 @@ async def refresh_panel():
             _remember_panel_ids()
             return
 
-        await _delete_message(panel_message)
-        await _delete_message(queue_message)
-        panel_message = queue_message = None
-        await post_panels()
+        _panel_reposting = True
+        try:
+            await _delete_message(panel_message)
+            await _delete_message(queue_message)
+            panel_message = queue_message = None
+            await post_panels()
+        finally:
+            _panel_reposting = False
 
 
 def _resolve_saved_channel(bot):
@@ -383,15 +473,14 @@ async def restore(bot):
             panel_message = await _fetch_saved_message(channel, _saved_panel_message_id)
         if queue_message is None and _saved_queue_message_id is not None:
             queue_message = await _fetch_saved_message(channel, _saved_queue_message_id)
-        await refresh_panel()
+        await refresh_panel(force=True)
         _remember_panel_ids()
     except Exception as e:
         print(f"[player] could not restore queue panel: {e!r}")
 
 
-async def _play(vc, song):
+async def _play(vc, song, offset=0.0, paused=False):
     global progress_task
-    _start_timer()
 
     song_id = song.get("song_id")
     path = music.get_path(song_id)
@@ -410,8 +499,18 @@ async def _play(vc, song):
                 await channel.send(f"Couldn't prepare `{label}` — use /skip or /removeall.")
             except Exception as e:
                 print(f"[player] could not report playback failure: {e!r}")
+            schedule_panel_repost()
         return
-    vc.play(discord.FFmpegPCMAudio(path), after=lambda e: asyncio.run_coroutine_threadsafe(_maybe_next(vc), vc.loop))
+    offset = max(0.0, float(offset or 0.0))
+    if offset > 0:
+        source = discord.FFmpegPCMAudio(path, before_options=f"-ss {offset:.3f}")
+    else:
+        source = discord.FFmpegPCMAudio(path)
+    _start_timer(offset)
+    vc.play(source, after=lambda e: asyncio.run_coroutine_threadsafe(_maybe_next(vc), vc.loop))
+    if paused:
+        vc.pause()
+        mark_pause()
 
     await refresh_panel()
     if progress_task is not None:
@@ -429,8 +528,42 @@ async def remove_panel():
 
 def reset_seek():
     global seek_previous, seek_next, seek_start, seek_end, seek_target
+    global seek_position, seek_paused
     seek_previous = seek_next = seek_start = seek_end = False
     seek_target = None
+    seek_position = None
+    seek_paused = False
+
+
+def request_relative_seek(vc, delta):
+    """Restart the current track at its current position plus `delta` seconds."""
+    global seek_position, seek_paused
+    if not (vc.is_playing() or vc.is_paused()):
+        return
+    song = song_management.get_song()
+    if song is None:
+        return
+    target = _elapsed() + delta
+    if target < 0:
+        target = 0.0
+    try:
+        duration = float(song.get("song_duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration > 0 and target >= duration:
+        # Skip past the end behaves like the track finishing naturally.
+        reset_seek()
+        if vc.is_paused():
+            vc.resume()
+        vc.stop()
+        return
+    was_paused = vc.is_paused()
+    reset_seek()
+    seek_position = target
+    seek_paused = was_paused
+    if was_paused:
+        vc.resume()
+    vc.stop()
 
 async def clear_download_panel():
     global download_message, download_text
@@ -447,10 +580,20 @@ async def _maybe_next(vc):
     seek_target_now = seek_target
     seek_previous_now = seek_previous
     seek_next_now = seek_next
+    seek_position_now = seek_position
+    seek_paused_now = seek_paused
     reset_seek()
 
     if not song_management.songs_queue:
         await remove_panel()
+        return
+
+    if seek_position_now is not None:
+        song = song_management.get_song()
+        if song is None:
+            await remove_panel()
+            return
+        await start_playback(vc, offset=seek_position_now, paused=seek_paused_now)
         return
 
     if seek_start_now:
@@ -501,7 +644,40 @@ def _current_number(song, fallback):
     return song_management.songs_played + index + 1
 
 
-def build_download_embed(song, number, compact=False):
+_FAILURE_HELP_LINKS = {
+    "GEO_BLOCKED": ("YouTube Help: region restrictions",
+                    "https://support.google.com/youtube/answer/92571"),
+    "BOT_CHECK": ("yt-dlp FAQ: sign-in / bot checks",
+                  "https://github.com/yt-dlp/yt-dlp/wiki/FAQ"),
+}
+
+
+def build_failure_embed(song, geo=False, code=None, reason=None):
+    label = clip_text(song.get("song_name") or "Unknown title", 256)
+    code = code or ("GEO_BLOCKED" if geo else "DOWNLOAD_FAILED")
+    description = f"Couldn't download `{label}` — skipped."
+    if geo:
+        description += " The video is geo-blocked here."
+    song_id = song.get("song_id")
+    video_url = f"https://www.youtube.com/watch?v={song_id}" if song_id else None
+    embed = discord.Embed(
+        title="Download failed",
+        description=description,
+        color=discord.Color.red(),
+        url=video_url,
+    )
+    embed.add_field(name="Error code", value=clip_text(code, 1024), inline=True)
+    if reason:
+        embed.add_field(name="Reason", value=clip_text(reason, 1024), inline=False)
+    if code in _FAILURE_HELP_LINKS:
+        label_text, link = _FAILURE_HELP_LINKS[code]
+        embed.add_field(name="Details", value=f"[{label_text}]({link})", inline=False)
+    elif video_url:
+        embed.add_field(name="Details", value=f"[Open video]({video_url})", inline=False)
+    return embed
+
+
+def build_download_embed(song, number):
     """Card shown once a song has finished downloading."""
     embed = discord.Embed(
         title=clip_text(song.get("song_name") or "Unknown title", 256),
@@ -512,19 +688,18 @@ def build_download_embed(song, number, compact=False):
         value=clip_text(song.get("song_artist") or "Unknown artist", 1024),
         inline=True,
     )
-    embed.add_field(
-        name="Album",
-        value=clip_text(song.get("song_album") or "Unknown album", 1024),
-        inline=True,
-    )
+    album = song.get("song_album")
+    if album:
+        embed.add_field(
+            name="Album",
+            value=clip_text(album, 1024),
+            inline=True,
+        )
     embed.set_footer(text=f"Downloaded • now #{number} in the queue")
     cover = song.get("song_cover")
     if cover:
-        # Referenced by URL only; the image is never saved locally.
-        if compact:
-            embed.set_thumbnail(url=cover)
-        else:
-            embed.set_image(url=cover)
+        # Referenced by URL only; always shown full-size in the embed.
+        embed.set_image(url=cover)
     return embed
 
 def build_search_embed(query, options):
@@ -543,6 +718,39 @@ def build_search_embed(query, options):
     )
     embed.set_footer(text="Pick the result you want to download.")
     return embed
+
+def build_selected_embed(song):
+    """Confirmation shown after a search result has been chosen."""
+    name = clip_text(song.get("song_name") or "Unknown title", 256)
+    artist = clip_text(song.get("song_artist") or "Unknown artist", 1024)
+    description = f"**{name}** — {artist}"
+    duration = song.get("song_duration")
+    if duration:
+        description += f" • `{format_time(duration)}`"
+    embed = discord.Embed(
+        title="Selected",
+        description=description,
+        color=discord.Color.green(),
+    )
+    embed.set_footer(text="Downloading…")
+    cover = song.get("song_cover")
+    if cover:
+        embed.set_thumbnail(url=cover)
+    return embed
+
+
+def build_playlist_embed(playlist_name, count, cover=None):
+    """Confirmation shown after a playlist URL is accepted."""
+    name = clip_text(playlist_name or "Unknown playlist", 256)
+    embed = discord.Embed(
+        title="Found playlist",
+        description=f"**{name}**\n{count} song(s) • Downloading now…",
+        color=discord.Color.blurple(),
+    )
+    if cover:
+        embed.set_image(url=cover)
+    return embed
+
 
 def _queue_announcement(announcements, failures):
     global _announce_task
@@ -582,8 +790,10 @@ async def _announce(announcements, failures):
     if not (announcements or failures):
         return
     count = len(announcements) + len(failures)
-    playlist_geo = [song for song, geo, playlist in failures if geo and playlist]
-    single_geo = [song for song, geo, playlist in failures if geo and not playlist]
+    playlist_geo = [song for song, geo, playlist, _code, _reason in failures
+                    if geo and playlist]
+    single_geo = [song for song, geo, playlist, _code, _reason in failures
+                  if geo and not playlist]
     geo_note = (
         f"{len(playlist_geo)} song(s) were skipped due to geo restrictions."
         if playlist_geo else None
@@ -592,8 +802,8 @@ async def _announce(announcements, failures):
         lines = [f"Queued {len(announcements)} song(s)."]
         if failures:
             names = ", ".join(
-                clip_text(song.get("song_name") or "Unknown title", 60)
-                for song, _, _ in failures[:5]
+                f"{clip_text(song.get('song_name') or 'Unknown title', 60)} ({code})"
+                for song, _, _, code, _ in failures[:5]
             )
             if len(failures) > 5:
                 names += f" (+{len(failures) - 5} more)"
@@ -605,25 +815,17 @@ async def _announce(announcements, failures):
         except Exception as e:
             print(f"[player] announcement failed: {e!r}")
     else:
-        compact = count > 1
-        embeds = [build_download_embed(song, _current_number(song, number), compact)
+        embeds = [build_download_embed(song, _current_number(song, number))
                   for song, number in announcements]
-        for song, geo, _playlist in failures:
-            label = clip_text(song.get("song_name") or "Unknown title", 256)
-            description = f"Couldn't download `{label}` — skipped."
-            if geo:
-                description += " The video is geo-blocked here."
-            embeds.append(discord.Embed(
-                title="Download failed",
-                description=description,
-                color=discord.Color.red(),
-            ))
+        for song, geo, _playlist, code, reason in failures:
+            embeds.append(build_failure_embed(song, geo, code, reason))
         try:
             await channel.send(content=geo_note, embeds=embeds)
         except Exception as e:
             print(f"[player] announcement failed: {e!r}")
     if single_geo:
         await _offer_alternatives(single_geo[0])
+    schedule_panel_repost()
 
 
 async def _offer_alternatives(song):
@@ -667,6 +869,7 @@ async def on_songs_flushed(announcements, failures, generation=None):
         if vc is not None:
             await refresh_panel()
         await _render_download()
+        schedule_panel_repost()
     except Exception as e:
         print(f"[player] on_songs_flushed error: {e!r}")
 

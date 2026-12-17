@@ -5,40 +5,44 @@ import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
-from dotenv import load_dotenv
 from yt_dlp.utils import DownloadError, GeoRestrictedError
 
+from .config import env_int, env_str
 from .paths import MUSIC_CACHE as _MUSIC_CACHE_PATH
 
-load_dotenv()
-
 MUSIC_CACHE = str(_MUSIC_CACHE_PATH)
-SEARCH_LIMIT = 5
+SEARCH_LIMIT = env_int("SEARCH_LIMIT", 5, 1, 25)
 
 # Lightweight integrity checks for downloaded audio. These only stat the file
 # and read a small header window, so they are cheap enough to run per song.
-MIN_AUDIO_BYTES = 4096
-AUDIO_CHECK_BYTES = 16384
-AUDIO_FRAME_SEARCH_BYTES = 256
-MIN_ASSUMED_BPS = 4000  # far below real music bitrate; catches gross truncation
-MAX_DURATION_FLOOR_BYTES = 2 * 1024 * 1024  # cap in case metadata duration is bogus
+MIN_AUDIO_BYTES = env_int("MIN_AUDIO_BYTES", 4096, 0)
+AUDIO_CHECK_BYTES = env_int("AUDIO_CHECK_BYTES", 16384, 256)
+AUDIO_FRAME_SEARCH_BYTES = env_int("AUDIO_FRAME_SEARCH_BYTES", 256, 4)
+MIN_ASSUMED_BPS = env_int("MIN_ASSUMED_BPS", 4000, 0)  # below real music bitrate
+MAX_DURATION_FLOOR_BYTES = env_int(
+    "MAX_DURATION_FLOOR_BYTES", 2 * 1024 * 1024, 0
+)
+SOCKET_TIMEOUT = env_int("SOCKET_TIMEOUT", 30, 1)
+REGION_CHECK_TIMEOUT = env_int("REGION_CHECK_TIMEOUT", 15, 1)
+YTDLP_FORMAT = env_str("YTDLP_FORMAT", "bestaudio/best")
+AUDIO_QUALITY = env_str("AUDIO_QUALITY", "2")
 
 DOWNLOAD_OPTIONS = {
-    "format": "bestaudio/best",
+    "format": YTDLP_FORMAT,
     "outtmpl": os.path.join(MUSIC_CACHE, "%(id)s.%(ext)s"),
-    "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "2"}],
+    "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": AUDIO_QUALITY}],
     "postprocessor_args": {"FFmpegExtractAudio": ["-map_metadata", "-1"]},
     "noplaylist": True,
     "quiet": False,
     "nooverwrites": True,
-    "socket_timeout": 30,
+    "socket_timeout": SOCKET_TIMEOUT,
 }
 
 SEARCH_OPTIONS = {
     "quiet": True,
     "extract_flat": True,
     "noplaylist": True,
-    "socket_timeout": 30,
+    "socket_timeout": SOCKET_TIMEOUT,
 }
 
 PLAYLIST_OPTIONS = {
@@ -66,6 +70,49 @@ class GeoBlockedError(Exception):
     """Raised when a download fails because the video is geo-restricted."""
 
 
+class DownloadFailedError(Exception):
+    """Raised when a download fails with a user-facing code and reason."""
+
+    def __init__(self, reason, code="DOWNLOAD_FAILED", url=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.code = code
+        self.url = url
+
+
+def clean_error_message(exc):
+    message = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).strip()
+    if message.upper().startswith("ERROR:"):
+        message = message[6:].strip()
+    return message
+
+
+_FAILURE_CODE_HINTS = (
+    ("BOT_CHECK", ("confirm you're not a bot", "not a bot", "sign in to confirm")),
+    ("AGE_RESTRICTED", ("age-restricted", "confirm your age", "age restricted")),
+    ("PRIVATE_VIDEO", ("private video", "is private")),
+    ("MEMBERS_ONLY", ("members-only", "join this channel", "members only")),
+    ("COPYRIGHT_BLOCK", ("copyright", "copyrighted", "blocked it")),
+    ("HTTP_403", ("http error 403", "403 forbidden")),
+    ("HTTP_404", ("http error 404", "404 not found")),
+    ("VIDEO_UNAVAILABLE", ("video unavailable", "this video is not available",
+                           "video is unavailable")),
+    ("FORMAT_UNAVAILABLE", ("requested format is not available", "no video formats found")),
+    ("NETWORK_ERROR", ("timed out", "timeout", "connection reset", "temporary failure",
+                       "network is unreachable", "http error 5")),
+)
+
+
+def classify_download_error(exc):
+    """Return a short failure code and cleaned reason for a DownloadError."""
+    message = clean_error_message(exc)
+    lowered = message.lower()
+    for code, hints in _FAILURE_CODE_HINTS:
+        if any(hint in lowered for hint in hints):
+            return code, message or "Download failed."
+    return "DOWNLOAD_ERROR", message or "Download failed."
+
+
 _UNAVAILABLE_ERROR_HINTS = (
     "video unavailable",
     "this video is not available",
@@ -91,7 +138,7 @@ def is_unavailable_error(exc):
 
 def _fetch_player_response(url):
     request = urllib.request.Request(url, headers=_YT_PAGE_HEADERS)
-    with urllib.request.urlopen(request, timeout=15) as response:
+    with urllib.request.urlopen(request, timeout=REGION_CHECK_TIMEOUT) as response:
         html = response.read().decode("utf-8", errors="replace")
     match = re.search(r"ytInitialPlayerResponse\s*=\s*\{", html)
     if match is None:
@@ -200,8 +247,11 @@ def download_song(song_id, url, expected_duration=None):
         print(f"[integrity] removing invalid cached audio: {path}")
         try:
             os.remove(path)
-        except OSError:
-            return False
+        except OSError as exc:
+            raise DownloadFailedError(
+                "Could not remove an invalid cached audio file.",
+                code="CACHE_ERROR", url=url,
+            ) from exc
 
     def fetch():
         with yt_dlp.YoutubeDL(dict(DOWNLOAD_OPTIONS)) as ydl:
@@ -217,7 +267,8 @@ def download_song(song_id, url, expected_duration=None):
                 os.remove(path)
             except OSError:
                 pass
-            return False
+            code, reason = classify_download_error(exc)
+            raise DownloadFailedError(reason, code=code, url=url) from exc
         raise
 
     if is_valid_audio(path, expected_duration):
@@ -227,7 +278,10 @@ def download_song(song_id, url, expected_duration=None):
         os.remove(path)
     except OSError:
         pass
-    return False
+    raise DownloadFailedError(
+        "Downloaded audio failed integrity validation.",
+        code="INVALID_AUDIO", url=url,
+    )
 
 
 def get_song(url):
@@ -303,15 +357,20 @@ def get_playlist_info(playlist_url):
             continue
         url = e.get("webpage_url") or e.get("url") or f"https://www.youtube.com/watch?v={e.get('id')}"
         entries.append((_song_dict(e), e.get("id"), url))
-    return info.get("title"), entries
+    thumbnails = info.get("thumbnails") or []
+    cover = info.get("thumbnail") or (thumbnails[-1].get("url") if thumbnails else None)
+    return info.get("title"), entries, cover
 
 
 def get_playlist(playlist_url):
-    _, entries = get_playlist_info(playlist_url)
+    _, entries, _ = get_playlist_info(playlist_url)
     playlist = [e[0] for e in entries]
     song_ids = [e[1] for e in entries]
     for _, song_id, url in entries:
-        download_song(song_id, url)
+        try:
+            download_song(song_id, url)
+        except Exception as exc:
+            print(f"[music] couldn't download {song_id}: {exc}")
     return playlist, song_ids
 
 

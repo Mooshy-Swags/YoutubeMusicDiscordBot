@@ -1,6 +1,12 @@
 import discord
 
-from . import player, song_management
+from . import song_management
+from .config import env_int
+
+SEARCH_VIEW_TIMEOUT = env_int("SEARCH_VIEW_TIMEOUT", 300, 5)
+QUEUE_PAGE_WINDOW = env_int("QUEUE_PAGE_WINDOW", 5, 1, 5)
+if QUEUE_PAGE_WINDOW % 2 == 0:
+    QUEUE_PAGE_WINDOW -= 1
 
 
 class ControlView(discord.ui.View):
@@ -25,18 +31,7 @@ class ControlView(discord.ui.View):
                 elif player.play_started is not None:
                     child.emoji = "⏸"
 
-    @discord.ui.button(emoji="⏮", custom_id="to_start", style=discord.ButtonStyle.secondary)
-    async def to_start(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        vc = interaction.guild.voice_client
-        if vc is None or not (vc.is_playing() or vc.is_paused()):
-            return
-        player.seek_start = True
-        if vc.is_paused():
-            vc.resume()
-        vc.stop()
-
-    @discord.ui.button(emoji="⏪", custom_id="previous", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(emoji="⏮", custom_id="previous", style=discord.ButtonStyle.secondary)
     async def previous(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
         vc = interaction.guild.voice_client
@@ -48,6 +43,14 @@ class ControlView(discord.ui.View):
         if vc.is_paused():
             vc.resume()
         vc.stop()
+
+    @discord.ui.button(emoji="⏪", custom_id="seek_back", style=discord.ButtonStyle.secondary)
+    async def seek_back(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        vc = interaction.guild.voice_client
+        if vc is None or not (vc.is_playing() or vc.is_paused()):
+            return
+        player.request_relative_seek(vc, -player.SEEK_STEP)
 
     @discord.ui.button(emoji="⏯", custom_id="toggle", style=discord.ButtonStyle.primary)
     async def toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -83,7 +86,15 @@ class ControlView(discord.ui.View):
             return
         await interaction.response.edit_message(view=self)
 
-    @discord.ui.button(emoji="⏩", custom_id="skip", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(emoji="⏩", custom_id="seek_forward", style=discord.ButtonStyle.secondary)
+    async def seek_forward(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        vc = interaction.guild.voice_client
+        if vc is None or not (vc.is_playing() or vc.is_paused()):
+            return
+        player.request_relative_seek(vc, player.SEEK_STEP)
+
+    @discord.ui.button(emoji="⏭", custom_id="skip", style=discord.ButtonStyle.secondary)
     async def skip(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
         vc = interaction.guild.voice_client
@@ -92,17 +103,6 @@ class ControlView(discord.ui.View):
         if vc.is_paused():
             vc.resume()
         player.seek_next = True
-        vc.stop()
-
-    @discord.ui.button(emoji="⏭", custom_id="to_end", style=discord.ButtonStyle.secondary)
-    async def to_end(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        vc = interaction.guild.voice_client
-        if vc is None or not (vc.is_playing() or vc.is_paused()):
-            return
-        player.seek_end = True
-        if vc.is_paused():
-            vc.resume()
         vc.stop()
 
     @discord.ui.button(emoji="🔁", custom_id="loop", style=discord.ButtonStyle.secondary)
@@ -121,32 +121,30 @@ class ControlView(discord.ui.View):
 
 
 class SearchView(discord.ui.View):
-    """Menu of search results; the chosen song is queued and downloaded."""
+    """Numbered buttons for search results; the chosen song is queued and downloaded."""
 
-    def __init__(self, options, query, user_id, timeout=300):
+    def __init__(self, options, query, user_id, timeout=SEARCH_VIEW_TIMEOUT):
         super().__init__(timeout=timeout)
         self.options = options
         self.query = query
         self.user_id = user_id
         self.message = None
-        select = discord.ui.Select(
-            placeholder="Choose a song to download",
-            options=[
-                discord.SelectOption(
-                    label=player.clip_text(option.get("song_name") or "Unknown title", 100),
-                    description=player.clip_text(
-                        f"{option.get('song_artist') or 'Unknown artist'} • "
-                        f"{player.format_time(option['song_duration']) if option.get('song_duration') else '?:??'}",
-                        100,
-                    ),
-                    value=str(i),
-                )
-                for i, option in enumerate(options)
-            ],
-        )
-        select.callback = self.pick
-        self.select = select
-        self.add_item(select)
+        self.buttons = []
+        # Search results are limited to five, so a single button row suffices.
+        for index in range(min(len(options), 25)):
+            button = discord.ui.Button(
+                label=str(index + 1),
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"search_pick_{index}",
+            )
+            button.callback = self._make_pick_callback(index)
+            self.buttons.append(button)
+            self.add_item(button)
+
+    def _make_pick_callback(self, index):
+        async def callback(interaction: discord.Interaction):
+            await self._pick(interaction, index)
+        return callback
 
     async def interaction_check(self, interaction: discord.Interaction):
         if self.user_id is not None and interaction.user.id != self.user_id:
@@ -156,20 +154,29 @@ class SearchView(discord.ui.View):
             return False
         return True
 
-    async def pick(self, interaction: discord.Interaction):
+    async def _pick(self, interaction: discord.Interaction, index: int):
         await interaction.response.defer()
-        self.select.disabled = True
-        index = int(self.select.values[0])
+        for button in self.buttons:
+            button.disabled = True
         option = self.options[index]
         name = player.clip_text(option.get("song_name") or "Unknown title", 80)
-        embed = player.build_search_embed(self.query, self.options)
-        embed.set_footer(text=f"Selected “{name}” — downloading…")
+        embed = player.build_selected_embed(option)
         try:
             await interaction.edit_original_response(embed=embed, view=None)
         except (discord.NotFound, discord.HTTPException):
             pass
         result = await song_management.add_selection(option)
         if result is None:
+            failed = discord.Embed(
+                title="Selected",
+                description=f"**{name}** — couldn't download.",
+                color=discord.Color.red(),
+            )
+            failed.set_footer(text="Skipped.")
+            try:
+                await interaction.edit_original_response(embed=failed, view=None)
+            except (discord.NotFound, discord.HTTPException):
+                pass
             try:
                 await interaction.followup.send(
                     f"Couldn't download `{name}` — skipped.", ephemeral=True
@@ -204,45 +211,125 @@ class SearchView(discord.ui.View):
 
 
 class QueueView(discord.ui.View):
+    """Song picker plus a five-button page selector."""
+
     def __init__(self, page):
         super().__init__(timeout=None)
-        self.page = page
-        total = song_management.page_count()
-        current_page = song_management.current_song // song_management.MAX_DISPLAY
-        for child in self.children:
-            if not isinstance(child, discord.ui.Button):
-                continue
-            if child.custom_id == "queue_prev":
-                if page == 0:
-                    child.disabled = True
-                    child.style = discord.ButtonStyle.secondary
-                elif current_page < page:
-                    child.style = discord.ButtonStyle.success
-                else:
-                    child.style = discord.ButtonStyle.primary
-            elif child.custom_id == "queue_next":
-                if page >= total - 1:
-                    child.disabled = True
-                    child.style = discord.ButtonStyle.secondary
-                elif current_page > page:
-                    child.style = discord.ButtonStyle.success
-                else:
-                    child.style = discord.ButtonStyle.primary
+        pages = song_management.page_count()
+        self.page = max(0, min(page, pages - 1))
+        start = self.page * song_management.MAX_DISPLAY
+        songs = song_management.get_queue(self.page)
 
-    @discord.ui.button(label="\u25c0", custom_id="queue_prev", style=discord.ButtonStyle.secondary)
-    async def queue_prev(self, interaction: discord.Interaction, button: discord.ui.Button):
-        page = max(0, self.page - 1)
-        player.set_queue_page(page)
-        await interaction.response.edit_message(
-            embed=player.build_queue_embed(page),
-            view=QueueView(page),
-        )
+        if songs:
+            options = []
+            for offset, song in enumerate(songs):
+                index = start + offset
+                number = song_management.songs_played + index + 1
+                name = player.clip_text(song.get("song_name") or "Unknown title", 80)
+                artist = player.clip_text(song.get("song_artist") or "Unknown artist", 80)
+                duration = song.get("song_duration")
+                length = player.format_time(duration) if duration else "?:??"
+                options.append(discord.SelectOption(
+                    label=f"{number}. {name}",
+                    description=player.clip_text(f"{artist} \u2022 {length}", 100),
+                    value=str(index),
+                ))
+            select = discord.ui.Select(
+                placeholder="Select a song to play",
+                options=options,
+                custom_id="queue_play_select",
+            )
+            select.callback = self._play_selected
+            self.select = select
+            self.add_item(select)
 
-    @discord.ui.button(label="\u25b6", custom_id="queue_next", style=discord.ButtonStyle.secondary)
-    async def queue_next(self, interaction: discord.Interaction, button: discord.ui.Button):
-        page = min(song_management.page_count() - 1, self.page + 1)
-        player.set_queue_page(page)
-        await interaction.response.edit_message(
-            embed=player.build_queue_embed(page),
-            view=QueueView(page),
-        )
+        # The viewed page sits on the middle button; missing pages show a
+        # disabled "-" button. Green marks the page with the playing song,
+        # blue marks other existing pages.
+        current_page = -1
+        if player._voice_is_active() and 0 <= song_management.current_song < len(song_management.songs_queue):
+            current_page = song_management.current_song // song_management.MAX_DISPLAY
+        radius = (QUEUE_PAGE_WINDOW - 1) // 2
+        for offset in range(-radius, radius + 1):
+            target = self.page + offset
+            exists = 0 <= target < pages
+            if exists:
+                style = (discord.ButtonStyle.success
+                         if target == current_page
+                         else discord.ButtonStyle.primary)
+            else:
+                style = discord.ButtonStyle.secondary
+            button = discord.ui.Button(
+                label=str(target + 1) if exists else "-",
+                style=style,
+                custom_id=f"queue_page_{offset}",
+                disabled=not exists,
+            )
+            if exists:
+                button.callback = self._make_page_callback(target)
+            self.add_item(button)
+
+    def _make_page_callback(self, target):
+        async def callback(interaction: discord.Interaction):
+            page = max(0, min(target, song_management.page_count() - 1))
+            player.set_queue_page(page)
+            await interaction.response.edit_message(
+                embed=player.build_queue_embed(page),
+                view=QueueView(page),
+            )
+        return callback
+
+    async def _play_selected(self, interaction: discord.Interaction):
+        value = self.select.values[0] if self.select.values else None
+        try:
+            index = int(value)
+        except (TypeError, ValueError):
+            index = -1
+        if not (0 <= index < len(song_management.songs_queue)):
+            await interaction.response.send_message(
+                "That song is no longer in the queue.", ephemeral=True
+            )
+            return
+
+        song = song_management.songs_queue[index]
+        name = player.clip_text(song.get("song_name") or "Unknown title", 80)
+        vc = interaction.guild.voice_client
+        user_channel = getattr(getattr(interaction.user, "voice", None), "channel", None)
+        if vc is None and user_channel is None:
+            await interaction.response.send_message(
+                "Join a voice channel first to play a song.", ephemeral=True
+            )
+            return
+
+        await interaction.response.send_message(f"Playing **{name}**\u2026", ephemeral=True)
+        try:
+            if vc is None:
+                vc = await user_channel.connect()
+            if not (0 <= index < len(song_management.songs_queue)):
+                await interaction.edit_original_response(
+                    content="That song is no longer in the queue."
+                )
+                return
+            player.set_channel(interaction.channel)
+            if vc.is_playing() or vc.is_paused():
+                if vc.is_paused():
+                    vc.resume()
+                player.request_repost()
+                player.seek_target = index
+                vc.stop()
+            else:
+                song_management.go_to(index)
+                player.request_repost()
+                await player.start_playback(vc)
+        except Exception as exc:
+            try:
+                await interaction.edit_original_response(
+                    content=f"Couldn't start playback: {exc}"
+                )
+            except (discord.NotFound, discord.HTTPException):
+                pass
+
+
+# Imported last so the player <-> controls cycle works regardless of which
+# module is imported first.
+from . import player  # noqa: E402
