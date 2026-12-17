@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# Local environment
+.env
+
+# Runtime data (kept in the repo directory, not in git)
+data/*
+!data/.gitkeep
+
+# Legacy runtime paths from the old flat layout
+.music_cache/
+.playlist_cache.json
+.player_state.json
+.music_trash.json
+
+# Editors / OS
+.DS_Store
+*.swp

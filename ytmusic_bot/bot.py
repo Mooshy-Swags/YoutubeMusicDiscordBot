@@ -1,18 +1,35 @@
-import asyncio
 import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 import os
 
-import song_management
-import music
-import player
+from . import song_management, player, controls
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 
 bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+
+
+async def _global_interaction_check(interaction: discord.Interaction):
+    try:
+        song_management.maybe_purge_trash()
+    except Exception as e:
+        print(f"[trash] purge check failed: {e!r}")
+    return True
+
+
+bot.tree.interaction_check = _global_interaction_check
+
+
+@bot.check
+async def _global_prefix_check(ctx):
+    try:
+        song_management.maybe_purge_trash()
+    except Exception as e:
+        print(f"[trash] purge check failed: {e!r}")
+    return True
 
 NOT_IN_VC = "The bot is currently not in a voice channel."
 
@@ -21,10 +38,37 @@ NOT_IN_VC = "The bot is currently not in a voice channel."
 
 @bot.event
 async def on_ready():
+    try:
+        song_management.maybe_purge_trash()
+    except Exception as e:
+        print(f"[trash] purge check failed: {e!r}")
     for guild in bot.guilds:
         bot.tree.copy_global_to(guild=guild)
         await bot.tree.sync(guild=guild)
+    await player.restore(bot)
     print(f"Logged in as {bot.user}")
+
+
+@bot.event
+async def on_disconnect():
+    try:
+        song_management.save_cache()
+        player.save_state()
+    except Exception as e:
+        print(f"[persistence] disconnect save failed: {e!r}")
+
+
+@bot.event
+async def on_resumed():
+    try:
+        song_management.save_cache()
+        player.save_state()
+    except Exception as e:
+        print(f"[persistence] resume save failed: {e!r}")
+    try:
+        await player.restore(bot)
+    except Exception as e:
+        print(f"[persistence] panel restore failed: {e!r}")
 
 # JOIN CALL
 
@@ -38,6 +82,7 @@ async def join(interaction: discord.Interaction, channel: discord.VoiceChannel =
         )
         return
 
+    player.set_channel(interaction.channel)
     client = interaction.guild.voice_client
     if client:
         await client.move_to(target)
@@ -81,7 +126,8 @@ async def play(interaction: discord.Interaction, query: str):
         await interaction.response.send_message("You are not in a voice channel. Please join one before queuing a song or playlist.", ephemeral=True)
         return
 
-    player.channel = interaction.channel
+    player.set_channel(interaction.channel)
+    player.last_user_id = interaction.user.id
     await interaction.response.send_message(f"Currently looking for `{query}`...")
     msg = await interaction.original_response()
 
@@ -95,17 +141,31 @@ async def play(interaction: discord.Interaction, query: str):
         await msg.edit(content=f"Couldn't find or access `{query}`.")
         return
 
+    if song_info.get("search"):
+        options = song_info.get("options") or []
+        search_query = song_info.get("query", query)
+        embed = player.build_search_embed(search_query, options)
+        if song_info.get("geo"):
+            embed.set_footer(text="That video is geo-blocked — pick another upload.")
+        view = controls.SearchView(options, search_query, interaction.user.id)
+        await msg.edit(content=None, embed=embed, view=view)
+        view.message = msg
+        return
+
     if song_info.get("playlist"):
         playlist_name = song_info.get("playlist_name")
         count = song_info.get("count", 0)
+        if count == 0:
+            await msg.edit(content="That playlist has no downloadable songs.")
+            return
         if playlist_name:
-            await msg.edit(content=f"Found playlist `{playlist_name}` ({count} songs). It's been added to the queue.")
+            await msg.edit(content=f"Found playlist `{playlist_name}` ({count} songs). Downloading now.")
         else:
-            await msg.edit(content=f"Found playlist ({count} songs). It's been added to the queue.")
+            await msg.edit(content=f"Found playlist ({count} songs). Downloading now.")
 
     else:
-        name = song_info.get("song_name")
-        artist = song_info.get("song_artist")
+        name = song_info.get("song_name") or "Unknown title"
+        artist = song_info.get("song_artist") or "Unknown artist"
         await msg.edit(content=f"Found `{name}` by `{artist}`")
 
     if not (vc.is_playing() or vc.is_paused()):
@@ -118,10 +178,17 @@ async def play(interaction: discord.Interaction, query: str):
 
 @bot.tree.command(name="queue")
 async def queue(interaction: discord.Interaction):
-    player.channel = interaction.channel
+    player.set_channel(interaction.channel)
     queue_list = song_management.get_queue()
     if not queue_list:
-        await interaction.response.send_message("The queue is empty.")
+        remaining = await song_management.download_progress()
+        if remaining:
+            message = f"{remaining} song(s) are still downloading."
+        elif remaining is not None:
+            message = "Finishing downloads…"
+        else:
+            message = "The queue is empty."
+        await interaction.response.send_message(message)
         return
 
     await interaction.response.defer()
@@ -139,8 +206,8 @@ async def pause(interaction: discord.Interaction):
         vc.pause()
         player.mark_pause()
         player.request_repost()
-        await player.refresh_panel()
         await interaction.response.send_message("Paused music.")
+        await player.refresh_panel()
     else:
         await interaction.response.send_message("Already paused or nothing playing.")
 
@@ -154,8 +221,8 @@ async def resume(interaction: discord.Interaction):
         vc.resume()
         player.mark_resume()
         player.request_repost()
-        await player.refresh_panel()
         await interaction.response.send_message("Resumed music.")
+        await player.refresh_panel()
     else:
         await interaction.response.send_message("Nothing was paused. No music in queue.")
 
@@ -166,7 +233,14 @@ async def skip(interaction: discord.Interaction):
         await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
         return
     if not (vc.is_playing() or vc.is_paused()):
-        await interaction.response.send_message("Nothing to skip.", ephemeral=True)
+        song = song_management.move_next()
+        if song is None:
+            await interaction.response.send_message("Nothing to skip.", ephemeral=True)
+            return
+        player.set_channel(interaction.channel)
+        await interaction.response.send_message("Skipping to next song.")
+        player.request_repost()
+        await player.start_playback(vc)
         return
     if vc.is_paused():
         vc.resume()
@@ -182,7 +256,11 @@ async def top(interaction: discord.Interaction):
         await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
         return
     if not (vc.is_playing() or vc.is_paused()):
-        song_management.go_to_start()
+        song = song_management.go_to_start()
+        if song is None:
+            await interaction.response.send_message("The queue is empty.", ephemeral=True)
+            return
+        player.set_channel(interaction.channel)
         await interaction.response.send_message("Going to the first song.")
         player.request_repost()
         await player.start_playback(vc)
@@ -201,7 +279,11 @@ async def bottom(interaction: discord.Interaction):
         await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
         return
     if not (vc.is_playing() or vc.is_paused()):
-        song_management.go_to_end()
+        song = song_management.go_to_end()
+        if song is None:
+            await interaction.response.send_message("The queue is empty.", ephemeral=True)
+            return
+        player.set_channel(interaction.channel)
         await interaction.response.send_message("Going to the last song.")
         player.request_repost()
         await player.start_playback(vc)
@@ -223,8 +305,8 @@ async def toggleloop(interaction: discord.Interaction):
     else:
         message = "Looping single song."
     player.request_repost()
-    await player.refresh_panel()
     await interaction.response.send_message(message)
+    await player.refresh_panel()
 
 @bot.tree.command(name="skipto")
 @discord.app_commands.describe(number="Song number to play, as shown in /queue")
@@ -242,6 +324,7 @@ async def skipto(interaction: discord.Interaction, number: int):
         )
         return
     if not (vc.is_playing() or vc.is_paused()):
+        player.set_channel(interaction.channel)
         await interaction.response.send_message(f"Playing song {number}: `{song.get('song_name')}`.")
         player.request_repost()
         await player.start_playback(vc)
@@ -249,7 +332,7 @@ async def skipto(interaction: discord.Interaction, number: int):
     if vc.is_paused():
         vc.resume()
     player.request_repost()
-    player.seek_target = target
+    player.seek_target = song_management.current_song
     vc.stop()
     await interaction.response.send_message(f"Skipping to song {number}: `{song.get('song_name')}`.")
 
@@ -290,34 +373,45 @@ async def removesong(interaction: discord.Interaction, number: int = None, last:
             )
         return
     vc = interaction.guild.voice_client
+    label = (f"Removed `{removed[0].get('song_name') or 'Unknown title'}`."
+             if len(removed) == 1 else f"Removed {len(removed)} songs.")
     if was_current and vc is not None and (vc.is_playing() or vc.is_paused()):
         if vc.is_paused():
             vc.resume()
         player.request_repost()
-        player.seek_target = song_management.current_song
-        vc.stop()
-        label = f"Removed `{removed[0].get('song_name')}`." if len(removed) == 1 else f"Removed {len(removed)} songs."
-        await interaction.response.send_message(f"{label} Playing the next song.")
-    else:
-        if len(removed) == 1:
-            await interaction.response.send_message(f"Removed `{removed[0].get('song_name')}`.")
+        next_song = song_management.get_song()
+        if next_song is not None:
+            player.seek_target = song_management.current_song
+            vc.stop()
+            message = f"{label} Playing the next song."
         else:
-            await interaction.response.send_message(f"Removed {len(removed)} songs.")
+            vc.stop()
+            message = label
+        await interaction.response.send_message(message)
+    else:
         player.request_repost()
+        await interaction.response.send_message(label)
         await player.refresh_panel()
 
 @bot.tree.command(name="removeall")
 async def removeall(interaction: discord.Interaction):
-    count = len(song_management.songs_queue)
-    if count == 0:
+    queue_count = len(song_management.songs_queue)
+    pending = song_management.pending_count()
+    if queue_count == 0 and pending == 0:
         await interaction.response.send_message("The queue is already empty.", ephemeral=True)
         return
+    await interaction.response.defer()
     song_management.clear_queue()
+    player.cancel_announcements()
+    player.reset_seek()
     vc = interaction.guild.voice_client
     if vc is not None and (vc.is_playing() or vc.is_paused()):
         vc.stop()
     await player.remove_panel()
-    await interaction.response.send_message(f"Removed all {count} songs from the queue.")
+    await player.clear_download_panel()
+    await interaction.followup.send(
+        f"Removed all {queue_count + pending} songs from the queue."
+    )
 
 @bot.tree.command(name="reloadcommands")
 async def reloadcommands(interaction: discord.Interaction):
@@ -334,17 +428,6 @@ async def reloadcommands(interaction: discord.Interaction):
         await bot.tree.sync(guild=guild)
     await interaction.followup.send("All commands wiped and re-synced.", ephemeral=True)
 
-@bot.tree.command(name="refreshcookies")
-async def refreshcookies(interaction: discord.Interaction):
-    app = await bot.application_info()
-    if interaction.user.id != app.owner.id:
-        await interaction.response.send_message("Only the bot owner can use this.", ephemeral=True)
-        return
-    await interaction.response.defer(ephemeral=True)
-    ok = await asyncio.to_thread(music.refresh_cookies, True)
-    result = "Cookies refreshed." if ok else "Couldn't refresh cookies; using previous cookies if available."
-    await interaction.followup.send(result, ephemeral=True)
-
 @bot.tree.command(name="previous")
 async def previous(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
@@ -352,7 +435,11 @@ async def previous(interaction: discord.Interaction):
         await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
         return
     if not (vc.is_playing() or vc.is_paused()):
-        song_management.move_previous()
+        song = song_management.move_previous()
+        if song is None:
+            await interaction.response.send_message("No previous song to go back to.", ephemeral=True)
+            return
+        player.set_channel(interaction.channel)
         await interaction.response.send_message("Going back to previously played song.")
         player.request_repost()
         await player.start_playback(vc)
@@ -367,8 +454,9 @@ async def previous(interaction: discord.Interaction):
     vc.stop()
     await interaction.response.send_message("Going back a song.")
 
-try:
-    music.refresh_cookies()
-    bot.run(TOKEN)
-finally:
-    song_management.save_cache()
+def run():
+    try:
+        bot.run(TOKEN)
+    finally:
+        player.save_state()
+        song_management.save_cache()

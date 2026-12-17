@@ -1,6 +1,6 @@
 import discord
-import player
-import song_management
+
+from . import player, song_management
 
 
 class ControlView(discord.ui.View):
@@ -59,8 +59,9 @@ class ControlView(discord.ui.View):
             await interaction.response.defer()
             vc = await interaction.user.voice.channel.connect()
             if song_management.get_song() is None:
-                return
-            player.channel = interaction.channel
+                if song_management.go_to_start() is None:
+                    return
+            player.set_channel(interaction.channel)
             await player.start_playback(vc)
             return
         if vc.is_paused():
@@ -73,10 +74,11 @@ class ControlView(discord.ui.View):
             button.emoji = "▶"
         else:
             if song_management.get_song() is None:
-                await interaction.response.defer()
-                return
+                if song_management.go_to_start() is None:
+                    await interaction.response.defer()
+                    return
             await interaction.response.defer()
-            player.channel = interaction.channel
+            player.set_channel(interaction.channel)
             await player.start_playback(vc)
             return
         await interaction.response.edit_message(view=self)
@@ -118,6 +120,89 @@ class ControlView(discord.ui.View):
         await interaction.response.edit_message(view=self)
 
 
+class SearchView(discord.ui.View):
+    """Menu of search results; the chosen song is queued and downloaded."""
+
+    def __init__(self, options, query, user_id, timeout=300):
+        super().__init__(timeout=timeout)
+        self.options = options
+        self.query = query
+        self.user_id = user_id
+        self.message = None
+        select = discord.ui.Select(
+            placeholder="Choose a song to download",
+            options=[
+                discord.SelectOption(
+                    label=player.clip_text(option.get("song_name") or "Unknown title", 100),
+                    description=player.clip_text(
+                        f"{option.get('song_artist') or 'Unknown artist'} • "
+                        f"{player.format_time(option['song_duration']) if option.get('song_duration') else '?:??'}",
+                        100,
+                    ),
+                    value=str(i),
+                )
+                for i, option in enumerate(options)
+            ],
+        )
+        select.callback = self.pick
+        self.select = select
+        self.add_item(select)
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if self.user_id is not None and interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                "Only the person who ran /play can pick a result.", ephemeral=True
+            )
+            return False
+        return True
+
+    async def pick(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        self.select.disabled = True
+        index = int(self.select.values[0])
+        option = self.options[index]
+        name = player.clip_text(option.get("song_name") or "Unknown title", 80)
+        embed = player.build_search_embed(self.query, self.options)
+        embed.set_footer(text=f"Selected “{name}” — downloading…")
+        try:
+            await interaction.edit_original_response(embed=embed, view=None)
+        except (discord.NotFound, discord.HTTPException):
+            pass
+        result = await song_management.add_selection(option)
+        if result is None:
+            try:
+                await interaction.followup.send(
+                    f"Couldn't download `{name}` — skipped.", ephemeral=True
+                )
+            except discord.HTTPException:
+                pass
+            return
+        if result.get("search"):
+            await self._show_alternatives(interaction, result)
+
+    async def _show_alternatives(self, interaction, result):
+        options = result.get("options") or []
+        if not options:
+            return
+        query = result.get("query") or ""
+        embed = player.build_search_embed(query, options)
+        embed.set_footer(text="That video is geo-blocked — pick another upload.")
+        view = SearchView(options, query, self.user_id)
+        try:
+            await interaction.edit_original_response(embed=embed, view=view)
+        except (discord.NotFound, discord.HTTPException):
+            return
+        view.message = interaction.message
+
+    async def on_timeout(self):
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(view=None)
+        except (discord.NotFound, discord.HTTPException):
+            pass
+
+
 class QueueView(discord.ui.View):
     def __init__(self, page):
         super().__init__(timeout=None)
@@ -147,7 +232,7 @@ class QueueView(discord.ui.View):
     @discord.ui.button(label="\u25c0", custom_id="queue_prev", style=discord.ButtonStyle.secondary)
     async def queue_prev(self, interaction: discord.Interaction, button: discord.ui.Button):
         page = max(0, self.page - 1)
-        player.queue_page = page
+        player.set_queue_page(page)
         await interaction.response.edit_message(
             embed=player.build_queue_embed(page),
             view=QueueView(page),
@@ -156,7 +241,7 @@ class QueueView(discord.ui.View):
     @discord.ui.button(label="\u25b6", custom_id="queue_next", style=discord.ButtonStyle.secondary)
     async def queue_next(self, interaction: discord.Interaction, button: discord.ui.Button):
         page = min(song_management.page_count() - 1, self.page + 1)
-        player.queue_page = page
+        player.set_queue_page(page)
         await interaction.response.edit_message(
             embed=player.build_queue_embed(page),
             view=QueueView(page),

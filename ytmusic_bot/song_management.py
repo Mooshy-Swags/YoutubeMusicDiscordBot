@@ -1,0 +1,700 @@
+import asyncio
+import json
+import math
+import os
+from datetime import datetime, timedelta, timezone
+
+from . import music
+from .paths import PLAYLIST_CACHE as _PLAYLIST_CACHE_PATH
+from .paths import TRASH_FILE as _TRASH_FILE_PATH
+
+songs_queue = []
+id_queue = []
+current_song = 0
+songs_played = 0
+queue_generation = 0
+
+class _DownloadState:
+    __slots__ = ("song_id", "ready", "failed", "geo", "cancelled", "event")
+    def __init__(self, song_id):
+        self.song_id = song_id
+        self.ready = False
+        self.failed = False
+        self.geo = False
+        self.cancelled = False
+        self.event = asyncio.Event()
+
+pending_songs = []
+_pending_lock = asyncio.Lock()
+_known_downloads = {}
+_song_locks = {}
+_flush_hook = None
+_download_hook = None
+
+MAX_CACHE = 5
+MAX_DISPLAY = 10
+
+try:
+    MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "3")))
+except ValueError:
+    MAX_CONCURRENT_DOWNLOADS = 3
+_download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+
+CLEAR_CACHE = os.getenv("CLEAR_CACHE", "FALSE").strip().lower() in ("1", "true", "yes", "on")
+
+PLAYLIST_CACHE = str(_PLAYLIST_CACHE_PATH)
+TRASH_FILE = str(_TRASH_FILE_PATH)
+try:
+    TRASH_RETENTION_HOURS = max(1, int(os.getenv("TRASH_RETENTION_HOURS", "72")))
+except ValueError:
+    TRASH_RETENTION_HOURS = 72
+_HOUR_FORMAT = "%Y-%m-%dT%H:00:00Z"
+_trash_songs = {}
+_trash_last_check = None
+
+def _hour_stamp(moment=None):
+    moment = moment or datetime.now(timezone.utc)
+    return moment.strftime(_HOUR_FORMAT)
+
+
+def _parse_hour(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, _HOUR_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def save_trash():
+    data = {"last_check": _trash_last_check, "songs": _trash_songs}
+    tmp = TRASH_FILE + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, TRASH_FILE)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def load_trash():
+    global _trash_songs, _trash_last_check
+    _trash_songs = {}
+    _trash_last_check = None
+    if not os.path.exists(TRASH_FILE):
+        return
+    try:
+        with open(TRASH_FILE, "r") as f:
+            data = json.load(f)
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    songs = data.get("songs")
+    if isinstance(songs, dict):
+        for song_id, entry in songs.items():
+            if not isinstance(song_id, str) or not isinstance(entry, dict):
+                continue
+            last_used = entry.get("last_used")
+            _trash_songs[song_id] = {
+                "song_id": song_id,
+                "song_name": entry.get("song_name"),
+                "song_artist": entry.get("song_artist"),
+                "last_used": last_used if isinstance(last_used, str) else None,
+            }
+    last_check = _parse_hour(data.get("last_check"))
+    if last_check is not None:
+        _trash_last_check = _hour_stamp(last_check)
+
+
+def _add_trash_entry(song):
+    song_id = song.get("song_id")
+    if not song_id or not os.path.exists(music.get_path(song_id)):
+        return False
+    _trash_songs[song_id] = {
+        "song_id": song_id,
+        "song_name": song.get("song_name"),
+        "song_artist": song.get("song_artist"),
+        "last_used": _hour_stamp(),
+    }
+    return True
+
+
+def trash_song(song):
+    if _add_trash_entry(song):
+        save_trash()
+
+
+def trash_songs(songs):
+    changed = False
+    for song in songs:
+        if _add_trash_entry(song):
+            changed = True
+    if changed:
+        save_trash()
+
+
+def untrash_song(song_id):
+    if song_id in _trash_songs:
+        _trash_songs.pop(song_id, None)
+        save_trash()
+
+
+def maybe_purge_trash():
+    """Delete songs that have been in the trash for the retention period.
+
+    Cheap when called often: it returns immediately unless the current hour
+    differs from the last check, which is persisted in the trash file.
+    """
+    global _trash_last_check
+    now_hour = _hour_stamp()
+    if _trash_last_check == now_hour:
+        return
+    changed = False
+    for song_id in list(_trash_songs):
+        if song_id in id_queue:
+            _trash_songs.pop(song_id, None)
+            changed = True
+    cutoff = datetime.now(timezone.utc)
+    purged = 0
+    for song_id, entry in list(_trash_songs.items()):
+        last_used = _parse_hour(entry.get("last_used"))
+        if last_used is None:
+            continue
+        # Timestamps are hour-truncated, so the real removal could have been up
+        # to an hour later; the extra hour keeps files for the full period.
+        expires = last_used + timedelta(hours=TRASH_RETENTION_HOURS + 1)
+        if expires <= cutoff:
+            try:
+                music.delete_song(song_id)
+            except OSError:
+                pass
+            _trash_songs.pop(song_id, None)
+            changed = True
+            purged += 1
+    _trash_last_check = now_hour
+    if changed or _trash_songs or os.path.exists(TRASH_FILE):
+        save_trash()
+    if purged:
+        print(f"[trash] removed {purged} expired song(s)")
+
+
+def save_cache():
+    data = {
+        "songs_queue": songs_queue,
+        "id_queue": id_queue,
+        "current_song": current_song,
+        "songs_played": songs_played,
+    }
+    tmp = PLAYLIST_CACHE + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, PLAYLIST_CACHE)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+def load_cache():
+    global songs_queue, id_queue, current_song, songs_played
+    if not os.path.exists(PLAYLIST_CACHE):
+        return
+    try:
+        with open(PLAYLIST_CACHE, "r") as f:
+            data = json.load(f)
+    except Exception:
+        return
+    loaded_songs = data.get("songs_queue", [])
+    loaded_ids = data.get("id_queue", [])
+    if not isinstance(loaded_songs, list):
+        loaded_songs = []
+    if not isinstance(loaded_ids, list):
+        loaded_ids = []
+    loaded_songs = [song for song in loaded_songs if isinstance(song, dict)]
+    size = min(len(loaded_songs), len(loaded_ids))
+    songs_queue = loaded_songs[:size]
+    id_queue = loaded_ids[:size]
+    try:
+        songs_played = max(int(data.get("songs_played", 0)), 0)
+    except (TypeError, ValueError):
+        songs_played = 0
+    try:
+        current_song = int(data.get("current_song", 0))
+    except (TypeError, ValueError):
+        current_song = 0
+    # current_song == len(songs_queue) is the valid "past the end" state.
+    current_song = min(max(current_song, 0), len(songs_queue))
+
+    cached_ids = set(id_queue)
+    removed_trash = False
+    for song_id in list(_trash_songs):
+        if song_id in cached_ids:
+            _trash_songs.pop(song_id, None)
+            removed_trash = True
+    if removed_trash:
+        save_trash()
+    durations = {song_id: song.get("song_duration")
+                 for song, song_id in zip(songs_queue, id_queue) if song_id}
+    music_cache = music.MUSIC_CACHE
+    if os.path.isdir(music_cache):
+        for filename in os.listdir(music_cache):
+            if not filename.endswith(".mp3"):
+                continue
+            path = os.path.join(music_cache, filename)
+            file_id = filename[:-4]
+            if file_id not in cached_ids:
+                if file_id in _trash_songs:
+                    continue
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            elif not music.is_valid_audio(path, durations.get(file_id)):
+                print(f"[integrity] removing invalid cached audio: {path}")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+load_trash()
+load_cache()
+maybe_purge_trash()
+
+async def _start_download(state, url, expected_duration=None):
+    if state.cancelled:
+        await _discard_cancelled(state)
+        state.event.set()
+        await _try_flush()
+        _notify_download()
+        return
+
+    # Re-check before taking a download slot: the file may have become
+    # available since enqueue (another task, or a previously downloaded song).
+    cached_ready = False
+    path = music.get_path(state.song_id)
+    if os.path.exists(path):
+        try:
+            cached_ready = await asyncio.to_thread(
+                music.is_valid_audio, path, expected_duration
+            )
+        except Exception:
+            cached_ready = False
+    if cached_ready:
+        if state.cancelled:
+            await _discard_cancelled(state)
+        else:
+            state.ready = True
+        state.event.set()
+        await _try_flush()
+        _notify_download()
+        return
+
+    ran = False
+    ok = False
+    song_lock = _song_locks.setdefault(state.song_id, asyncio.Lock())
+    try:
+        # Concurrency is capped so a big playlist doesn't launch one yt-dlp
+        # process per song at once. The per-song lock ensures a cancelled
+        # download that is immediately re-added never runs twice at once.
+        if not state.cancelled:
+            async with _download_semaphore:
+                async with song_lock:
+                    if not state.cancelled:
+                        ran = True
+                        ok = await asyncio.to_thread(
+                            music.download_song, state.song_id, url, expected_duration
+                        )
+        if ran:
+            state.ready = ok
+            if not ok:
+                state.failed = True
+    except music.GeoBlockedError:
+        state.failed = True
+        state.geo = True
+    except Exception:
+        state.failed = True
+    if state.cancelled:
+        await _discard_cancelled(state)
+    state.event.set()
+    await _try_flush()
+    _notify_download()
+
+
+async def _discard_cancelled(state):
+    """Clean up after a download that /removeall cancelled mid-flight."""
+    async with _pending_lock:
+        referenced = any(entry["state"] is state for entry in pending_songs)
+        owns_mapping = _known_downloads.get(state.song_id) is state
+        if owns_mapping and not referenced:
+            _known_downloads.pop(state.song_id, None)
+    if owns_mapping and not referenced and state.song_id not in id_queue \
+            and state.song_id not in _trash_songs:
+        try:
+            music.delete_song(state.song_id)
+        except OSError:
+            pass
+
+async def _enqueue(song_info, song_id, url, from_playlist=False):
+    if not song_id or not url:
+        return
+    untrash_song(song_id)
+    duration = song_info.get("song_duration")
+
+    # Check for a usable cached file before enqueueing a download task, so an
+    # already-downloaded song never waits behind the download concurrency cap.
+    cached_ready = False
+    path = music.get_path(song_id)
+    if os.path.exists(path):
+        try:
+            cached_ready = await asyncio.to_thread(music.is_valid_audio, path, duration)
+        except Exception:
+            cached_ready = False
+
+    async with _pending_lock:
+        state = _known_downloads.get(song_id)
+        if state is not None and state.cancelled:
+            # This song was cancelled by /removeall; give the fresh request
+            # its own download instead of waiting on the abandoned one.
+            state = None
+        spawn = state is None
+        if spawn:
+            state = _DownloadState(song_id)
+            state.ready = cached_ready
+            _known_downloads[song_id] = state
+        pending_songs.append({
+            "song": song_info,
+            "song_id": song_id,
+            "state": state,
+            "from_playlist": from_playlist,
+        })
+    if spawn and not cached_ready:
+        asyncio.create_task(_start_download(state, url, duration))
+    await _try_flush()
+    _notify_download()
+
+async def _try_flush():
+    global songs_queue, id_queue
+    announcements = []
+    failures = []
+    async with _pending_lock:
+        if not pending_songs:
+            return
+        # Flush only the longest run of finished downloads at the front of the
+        # batch, so playback can start while later tracks are still fetching
+        # without ever reordering the playlist.
+        ready = 0
+        while ready < len(pending_songs):
+            state = pending_songs[ready]["state"]
+            if not (state.ready or state.failed):
+                break
+            ready += 1
+        if ready == 0:
+            return
+        flushed = pending_songs[:ready]
+        del pending_songs[:ready]
+        still_pending_ids = {entry["song_id"] for entry in pending_songs}
+        for entry in flushed:
+            state = entry["state"]
+            if entry["song_id"] not in still_pending_ids:
+                _known_downloads.pop(entry["song_id"], None)
+            if state.failed:
+                failures.append((entry["song"], state.geo, entry.get("from_playlist", False)))
+                continue
+            info = entry["song"]
+            number = songs_played + len(songs_queue) + 1
+            if entry["song_id"] in _trash_songs:
+                untrash_song(entry["song_id"])
+            # Cover art is only shown in the download embed, so don't keep the
+            # URL in the queue or the on-disk cache afterwards.
+            display = dict(info)
+            display["song_cover"] = info.pop("song_cover", None)
+            songs_queue.append(info)
+            id_queue.append(entry["song_id"])
+            announcements.append((display, number))
+    if announcements or failures:
+        save_cache()
+        _notify_flush(announcements, failures)
+
+def set_flush_hook(func):
+    global _flush_hook
+    _flush_hook = func
+
+def _notify_flush(announcements, failures):
+    if _flush_hook is not None:
+        asyncio.create_task(_flush_hook(announcements, failures, queue_generation))
+
+def set_download_hook(func):
+    global _download_hook
+    _download_hook = func
+
+def _notify_download():
+    if _download_hook is not None:
+        asyncio.create_task(_download_hook())
+
+async def download_progress():
+    """Number of songs still downloading, or None when nothing is pending."""
+    async with _pending_lock:
+        if not pending_songs:
+            return None
+        return sum(
+            1 for entry in pending_songs
+            if not (entry["state"].ready or entry["state"].failed)
+        )
+
+
+def pending_count():
+    return len(pending_songs)
+
+async def add(query):
+    global songs_queue, id_queue
+    try:
+        if music.is_playlist_url(query):
+            title, entries = await asyncio.to_thread(music.get_playlist_info, query)
+            for song_info, song_id, url in entries:
+                await _enqueue(song_info, song_id, url, from_playlist=True)
+            return {"playlist": True, "playlist_name": title, "count": len(entries)}
+
+        if not ("youtube.com" in query or "youtu.be" in query):
+            options = await asyncio.to_thread(music.search, query)
+            if not options:
+                return None
+            return {"search": True, "query": query, "options": options}
+
+        try:
+            song_info, song_id, url = await asyncio.to_thread(music.get_song_info, query)
+        except Exception as exc:
+            if not (music.is_geo_block(exc) or music.is_unavailable_error(exc)):
+                return None
+            # The video exists but won't play here; recover its metadata so the
+            # user can pick an upload that works in this region.
+            song = await asyncio.to_thread(music.get_unplayable_info, query)
+            if song is None:
+                return None
+            return await _region_alternatives(song, query, exc)
+        await _enqueue(song_info, song_id, url)
+        return {**song_info, "playlist": False}
+    except Exception:
+        return None
+
+
+def fallback_query(song):
+    name = (song.get("song_name") or "").strip()
+    artist = (song.get("song_artist") or "").strip()
+    return f"{name} {artist}".strip()
+
+
+async def find_alternatives(song):
+    """Search for other uploads of a song, skipping the failed video."""
+    query = fallback_query(song)
+    if not query:
+        return None
+    try:
+        options = await asyncio.to_thread(music.search, query)
+    except Exception:
+        return None
+    failed_id = song.get("song_id")
+    options = [o for o in options if o.get("song_id") != failed_id]
+    if not options:
+        return None
+    return {"query": query, "options": options}
+
+
+async def _region_alternatives(song, url, exc):
+    """If a song is region-blocked, return search options for other uploads."""
+    if not music.is_geo_block(exc):
+        if not music.is_unavailable_error(exc):
+            return None
+        blocked = await asyncio.to_thread(
+            music.is_region_blocked, url, song.get("song_id")
+        )
+        if not blocked:
+            return None
+    alternatives = await find_alternatives(song)
+    if alternatives is None:
+        return None
+    return {"search": True, "geo": True, **alternatives}
+
+
+async def add_selection(option):
+    """Queue the search result the user picked."""
+    url = option.get("url")
+    if not url:
+        return None
+    try:
+        song_info, song_id, page_url = await asyncio.to_thread(music.get_song_info, url)
+    except Exception as exc:
+        result = await _region_alternatives(option, url, exc)
+        if result is not None:
+            return result
+        if music.is_geo_block(exc) or music.is_unavailable_error(exc):
+            # Blocked in this region; don't enqueue a download that can't work.
+            return None
+        # Fall back to the metadata we already have from the search results.
+        song_info = {k: v for k, v in option.items() if k != "url"}
+        song_id = song_info.get("song_id")
+        page_url = url
+    try:
+        await _enqueue(song_info, song_id, page_url)
+    except Exception:
+        return None
+    return song_info
+
+
+def get_song():
+    if 0 <= current_song < len(songs_queue):
+        return songs_queue[current_song]
+    return None
+
+def move_next():
+    global current_song
+    if not songs_queue:
+        current_song = 0
+        return None
+    if current_song >= len(songs_queue) - 1:
+        current_song = len(songs_queue)
+        save_cache()
+        return None
+    current_song += 1
+    check_cache()
+    save_cache()
+    if current_song >= len(songs_queue):
+        return None
+    return songs_queue[current_song]
+
+def move_previous():
+    global current_song
+    if not songs_queue:
+        current_song = 0
+        return None
+    if current_song <= 0:
+        return None
+    current_song = min(current_song, len(songs_queue)) - 1
+    save_cache()
+    return songs_queue[current_song]
+
+def go_to_start():
+    global current_song
+    if not songs_queue:
+        current_song = 0
+        return None
+    current_song = 0
+    save_cache()
+    return songs_queue[current_song]
+
+def go_to_end():
+    global current_song
+    if not songs_queue:
+        current_song = 0
+        return None
+    moving_forward = len(songs_queue) - 1 > current_song
+    current_song = len(songs_queue) - 1
+    if moving_forward:
+        check_cache()
+    save_cache()
+    if current_song >= len(songs_queue):
+        return None
+    return songs_queue[current_song]
+
+def go_to(index):
+    global current_song
+    if index < 0 or index >= len(songs_queue):
+        return None
+    moving_forward = index > current_song
+    current_song = index
+    if moving_forward:
+        check_cache()
+    save_cache()
+    if current_song >= len(songs_queue):
+        return None
+    return songs_queue[current_song]
+
+
+def check_cache():
+    global current_song, songs_played
+    if not CLEAR_CACHE:
+        return
+    while (current_song >= MAX_CACHE and current_song < len(songs_queue)
+           and songs_queue and id_queue):
+        song = songs_queue[0]
+        current_song -= 1
+        songs_queue.pop(0)
+        song_id = id_queue.pop(0)
+        songs_played += 1
+        if song_id in id_queue:
+            continue
+        trash_song(song)
+
+def get_queue(page=0):
+    start = page * MAX_DISPLAY
+    return songs_queue[start:start + MAX_DISPLAY]
+
+def page_count():
+    return max(1, math.ceil(len(songs_queue) / MAX_DISPLAY))
+
+def remove_song(index):
+    global current_song
+    if index < 0 or index >= len(songs_queue) or index >= len(id_queue):
+        return None
+    song = songs_queue.pop(index)
+    song_id = id_queue.pop(index)
+    if index < current_song:
+        current_song -= 1
+    elif index == current_song and current_song >= len(songs_queue):
+        # The removed song was the current one and nothing follows it.
+        current_song = len(songs_queue)
+    current_song = min(max(current_song, 0), len(songs_queue))
+    if song_id not in id_queue:
+        trash_song(song)
+    save_cache()
+    return song
+
+def remove_songs(start, end):
+    removed = []
+    for i in range(end, start - 1, -1):
+        song = remove_song(i)
+        if song is not None:
+            removed.append(song)
+    return removed
+
+def clear_pending():
+    """Cancel songs that have not finished downloading yet."""
+    ready_songs = {}
+    for entry in pending_songs:
+        state = entry["state"]
+        if state.ready and entry["song_id"] not in id_queue:
+            ready_songs[entry["song_id"]] = entry["song"]
+    for song_id, state in list(_known_downloads.items()):
+        if state.ready or state.failed:
+            _known_downloads.pop(song_id, None)
+        else:
+            state.cancelled = True
+    pending_songs.clear()
+    if ready_songs:
+        trash_songs(ready_songs.values())
+
+
+def clear_queue():
+    global songs_queue, id_queue, current_song, songs_played, queue_generation
+    removed_songs = []
+    seen = set()
+    for song, song_id in zip(songs_queue, id_queue):
+        if song_id and song_id not in seen:
+            seen.add(song_id)
+            removed_songs.append(song)
+    # Clear pending while the queue is still populated so clear_pending can
+    # tell which finished downloads are still referenced by queued songs.
+    clear_pending()
+    songs_queue.clear()
+    id_queue.clear()
+    current_song = 0
+    songs_played = 0
+    queue_generation += 1
+    trash_songs(removed_songs)
+    save_cache()
+
+
