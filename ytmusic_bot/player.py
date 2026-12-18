@@ -24,6 +24,8 @@ panel_message = None
 queue_message = None
 download_message = None
 download_text = None
+playlist_download_messages = {}
+_DOWNLOAD_PROGRESS_INTERVAL = 1.0
 queue_page = 0
 refresh_lock = asyncio.Lock()
 download_lock = asyncio.Lock()
@@ -539,6 +541,62 @@ async def _render_download():
             download_message = None
             download_text = None
             return
+        batches = await song_management.playlist_batches()
+        active_ids = set()
+        now = time.monotonic()
+        for batch in batches:
+            batch_id = batch.get("id")
+            if batch_id is None:
+                continue
+            active_ids.add(batch_id)
+            embed = build_playlist_download_embed(batch)
+            signature = _embed_signature(embed)
+            current = playlist_download_messages.get(batch_id)
+            if current is None:
+                try:
+                    message = await channel.send(embed=embed)
+                except Exception as e:
+                    print(f"[player] playlist progress send failed: {e!r}")
+                    continue
+                playlist_download_messages[batch_id] = {
+                    "message": message,
+                    "signature": signature,
+                    "last_edit": now,
+                }
+                schedule_panel_repost()
+                continue
+            if signature == current["signature"]:
+                continue
+            if now - current.get("last_edit", 0.0) < _DOWNLOAD_PROGRESS_INTERVAL:
+                continue
+            try:
+                await current["message"].edit(embed=embed)
+                current["signature"] = signature
+                current["last_edit"] = now
+            except (discord.NotFound, discord.HTTPException):
+                try:
+                    message = await channel.send(embed=embed)
+                except Exception as e:
+                    print(f"[player] playlist progress resend failed: {e!r}")
+                    continue
+                playlist_download_messages[batch_id] = {
+                    "message": message,
+                    "signature": signature,
+                    "last_edit": now,
+                }
+        for batch_id in list(playlist_download_messages):
+            if batch_id in active_ids:
+                continue
+            await _delete_message(playlist_download_messages[batch_id]["message"])
+            del playlist_download_messages[batch_id]
+            schedule_panel_repost()
+        if active_ids:
+            if download_message is not None:
+                await _delete_message(download_message)
+                download_message = None
+                download_text = None
+                schedule_panel_repost()
+            return
         remaining = await song_management.download_progress()
         if remaining is None:
             had_progress = download_message is not None
@@ -912,6 +970,9 @@ async def clear_download_panel():
         await _delete_message(download_message)
         download_message = None
         download_text = None
+        for entry in list(playlist_download_messages.values()):
+            await _delete_message(entry["message"])
+        playlist_download_messages.clear()
 
 async def _maybe_next(vc, generation=None):
     global seek_previous, seek_next, seek_start, seek_end, seek_target
@@ -1051,6 +1112,32 @@ def build_download_embed(song, number):
         embed.set_image(url=cover)
     return embed
 
+
+def build_playlist_download_embed(batch):
+    """Progress card for an active playlist download batch."""
+    name = clip_text(batch.get("title") or "Playlist", 256)
+    total = max(0, int(batch.get("total") or 0))
+    done = max(0, min(int(batch.get("done") or 0), total)) if total else 0
+    failed = max(0, int(batch.get("failed") or 0))
+    ratio = (done / total) if total else 1.0
+    ratio = max(0.0, min(1.0, ratio))
+    filled = round(ratio * 10)
+    bar = UNIT * filled + EMPTY * (10 - filled)
+    percent = int(ratio * 100) if total else 100
+    description = f"**{name}**\n{bar} {percent}%  ({done}/{total})"
+    if failed:
+        description += f"  •  {failed} failed"
+    embed = discord.Embed(
+        title="Downloading playlist",
+        description=description,
+        color=discord.Color.blurple(),
+    )
+    embed.set_footer(text=f"{done}/{total} tracks processed")
+    cover = batch.get("cover")
+    if cover:
+        embed.set_image(url=cover)
+    return embed
+
 def build_search_embed(query, options):
     """List of search results to choose from, numbered to match the menu."""
     lines = []
@@ -1138,7 +1225,10 @@ def cancel_announcements():
 async def _announce(announcements, failures):
     if not (announcements or failures):
         return
-    count = len(announcements) + len(failures)
+    direct_announcements = [
+        item for item in announcements
+        if len(item) < 3 or not item[2]
+    ]
     playlist_geo = [song for song, geo, playlist, _code, _reason in failures
                     if geo and playlist]
     single_geo = [song for song, geo, playlist, _code, _reason in failures
@@ -1147,31 +1237,35 @@ async def _announce(announcements, failures):
         f"{len(playlist_geo)} song(s) were skipped due to geo restrictions."
         if playlist_geo else None
     )
-    if count > song_management.MAX_CACHE:
-        lines = [f"Queued {len(announcements)} song(s)."]
-        if failures:
-            names = ", ".join(
-                f"{clip_text(song.get('song_name') or 'Unknown title', 60)} ({code})"
-                for song, _, _, code, _ in failures[:5]
-            )
-            if len(failures) > 5:
-                names += f" (+{len(failures) - 5} more)"
-            lines.append(f"Couldn't download: {names}.")
-        if geo_note:
-            lines.append(geo_note)
-        try:
-            await channel.send("\n".join(lines))
-        except Exception as e:
-            print(f"[player] announcement failed: {e!r}")
-    else:
-        embeds = [build_download_embed(song, _current_number(song, number))
-                  for song, number in announcements]
-        for song, geo, _playlist, code, reason in failures:
-            embeds.append(build_failure_embed(song, geo, code, reason))
-        try:
-            await channel.send(content=geo_note, embeds=embeds)
-        except Exception as e:
-            print(f"[player] announcement failed: {e!r}")
+    count = len(direct_announcements) + len(failures)
+    if count:
+        if count > song_management.MAX_CACHE:
+            lines = []
+            if direct_announcements:
+                lines.append(f"Queued {len(direct_announcements)} song(s).")
+            if failures:
+                names = ", ".join(
+                    f"{clip_text(song.get('song_name') or 'Unknown title', 60)} ({code})"
+                    for song, _, _, code, _ in failures[:5]
+                )
+                if len(failures) > 5:
+                    names += f" (+{len(failures) - 5} more)"
+                lines.append(f"Couldn't download: {names}.")
+            if geo_note:
+                lines.append(geo_note)
+            try:
+                await channel.send("\n".join(lines))
+            except Exception as e:
+                print(f"[player] announcement failed: {e!r}")
+        else:
+            embeds = [build_download_embed(item[0], _current_number(item[0], item[1]))
+                      for item in direct_announcements]
+            for song, geo, _playlist, code, reason in failures:
+                embeds.append(build_failure_embed(song, geo, code, reason))
+            try:
+                await channel.send(content=geo_note, embeds=embeds)
+            except Exception as e:
+                print(f"[player] announcement failed: {e!r}")
     if single_geo:
         await _offer_alternatives(single_geo[0])
     for song in playlist_geo:
@@ -1246,7 +1340,7 @@ async def on_songs_flushed(announcements, failures, generation=None):
             if still_queued or failures:
                 _queue_announcement(still_queued, failures)
             if lyrics_enabled and still_queued:
-                _schedule_lyrics_prefetch([song for song, _ in still_queued])
+                _schedule_lyrics_prefetch([item[0] for item in still_queued])
         if vc is not None and not (vc.is_playing() or vc.is_paused()):
             await start_playback(vc)
         if vc is not None:

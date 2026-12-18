@@ -2,10 +2,12 @@ import asyncio
 import json
 import math
 import os
+import random
+import time
 from datetime import datetime, timedelta, timezone
 
 from . import lyrics, music
-from .config import env_bool, env_int
+from .config import env_bool, env_float, env_int
 from .paths import PLAYLIST_CACHE as _PLAYLIST_CACHE_PATH
 from .paths import TRASH_FILE as _TRASH_FILE_PATH
 
@@ -34,11 +36,24 @@ _known_downloads = {}
 _song_locks = {}
 _flush_hook = None
 _download_hook = None
+_playlist_batches = {}
+_next_playlist_batch_id = 0
 
 MAX_CACHE = env_int("MAX_CACHE", 5, 1)
 MAX_DISPLAY = env_int("MAX_DISPLAY", 10, 1, 25)
-MAX_CONCURRENT_DOWNLOADS = env_int("MAX_CONCURRENT_DOWNLOADS", 3, 1)
+MAX_CONCURRENT_DOWNLOADS = env_int("MAX_CONCURRENT_DOWNLOADS", 1, 1)
 _download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+
+DOWNLOAD_RETRY_ATTEMPTS = env_int("DOWNLOAD_RETRY_ATTEMPTS", 4, 0, 20)
+DOWNLOAD_RETRY_BASE_DELAY = env_float("DOWNLOAD_RETRY_BASE_DELAY", 30.0, 1.0)
+DOWNLOAD_RETRY_MAX_DELAY = env_float("DOWNLOAD_RETRY_MAX_DELAY", 300.0, 1.0)
+if DOWNLOAD_RETRY_MAX_DELAY < DOWNLOAD_RETRY_BASE_DELAY:
+    DOWNLOAD_RETRY_MAX_DELAY = DOWNLOAD_RETRY_BASE_DELAY
+DOWNLOAD_RETRY_COOLDOWN = env_float("DOWNLOAD_RETRY_COOLDOWN", 5.0, 0.0)
+_download_cooldown_until = 0.0
+_RETRYABLE_DOWNLOAD_CODES = {
+    "RATE_LIMITED", "NETWORK_ERROR", "BOT_CHECK", "HTTP_403",
+}
 
 CLEAR_CACHE = env_bool("CLEAR_CACHE", False)
 
@@ -263,6 +278,50 @@ load_trash()
 load_cache()
 maybe_purge_trash()
 
+def _is_retryable_download_error(code, reason):
+    if code in _RETRYABLE_DOWNLOAD_CODES:
+        return True
+    lowered = str(reason or "").lower()
+    return any(hint in lowered for hint in (
+        "http error 429", "too many requests", "rate limit", "rate-limit",
+        "throttl", "timed out", "timeout", "connection reset",
+        "temporarily unavailable", "sign in to confirm", "not a bot",
+        "http error 5", "http error 403",
+    ))
+
+
+def _download_retry_delay(retry_number):
+    delay = DOWNLOAD_RETRY_BASE_DELAY * (2 ** max(0, retry_number - 1))
+    delay = min(delay, DOWNLOAD_RETRY_MAX_DELAY)
+    return delay * (1.0 + random.uniform(0.0, 0.25))
+
+
+def _set_download_cooldown(seconds):
+    global _download_cooldown_until
+    if seconds <= 0:
+        return
+    _download_cooldown_until = max(
+        _download_cooldown_until, time.monotonic() + seconds
+    )
+
+
+async def _sleep_interruptible(state, seconds):
+    deadline = time.monotonic() + seconds
+    while not state.cancelled:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(remaining, 1.0))
+
+
+async def _wait_for_download_cooldown(state):
+    while not state.cancelled:
+        remaining = _download_cooldown_until - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(remaining, 1.0))
+
+
 async def _start_download(state, url, expected_duration=None):
     if state.cancelled:
         await _discard_cancelled(state)
@@ -292,42 +351,74 @@ async def _start_download(state, url, expected_duration=None):
         _notify_download()
         return
 
-    ran = False
-    ok = False
     song_lock = _song_locks.setdefault(state.song_id, asyncio.Lock())
-    try:
-        # Concurrency is capped so a big playlist doesn't launch one yt-dlp
-        # process per song at once. The per-song lock ensures a cancelled
-        # download that is immediately re-added never runs twice at once.
-        if not state.cancelled:
+    retries_done = 0
+    while not state.cancelled:
+        await _wait_for_download_cooldown(state)
+        if state.cancelled:
+            break
+        ok = None
+        failure = None
+        try:
+            # Concurrency is capped so a big playlist doesn't launch one yt-dlp
+            # process per song at once. The per-song lock ensures a cancelled
+            # download that is immediately re-added never runs twice at once.
             async with _download_semaphore:
                 async with song_lock:
                     if not state.cancelled:
-                        ran = True
                         ok = await asyncio.to_thread(
-                            music.download_song, state.song_id, url, expected_duration
+                            music.download_song,
+                            state.song_id,
+                            url,
+                            expected_duration,
                         )
-        if ran:
-            state.ready = ok
-            if not ok:
-                state.failed = True
-                state.error_code = state.error_code or "DOWNLOAD_FAILED"
-                state.error_reason = state.error_reason or "Download failed."
-    except music.GeoBlockedError as exc:
+        except music.GeoBlockedError as exc:
+            failure = (
+                "GEO_BLOCKED",
+                music.clean_error_message(exc)
+                or "The video is not available in this region.",
+                True,
+            )
+        except music.DownloadFailedError as exc:
+            failure = (
+                exc.code or "DOWNLOAD_FAILED",
+                exc.reason or "Download failed.",
+                False,
+            )
+        except Exception as exc:
+            code, reason = music.classify_download_error(exc)
+            failure = (
+                code or "INTERNAL_ERROR",
+                music.clean_error_message(exc) or exc.__class__.__name__,
+                False,
+            )
+        if state.cancelled:
+            break
+        if failure is None and ok:
+            state.ready = True
+            state.failed = False
+            state.error_code = None
+            state.error_reason = None
+            break
+        if failure is None:
+            failure = ("DOWNLOAD_FAILED", "Download failed.", False)
+        code, reason, geo = failure
+        retryable = not geo and _is_retryable_download_error(code, reason)
+        if retryable and retries_done < DOWNLOAD_RETRY_ATTEMPTS:
+            retries_done += 1
+            delay = _download_retry_delay(retries_done)
+            _set_download_cooldown(min(DOWNLOAD_RETRY_COOLDOWN, delay))
+            print(
+                f"[download] {state.song_id} failed ({code}); retry "
+                f"{retries_done}/{DOWNLOAD_RETRY_ATTEMPTS} in {delay:.1f}s"
+            )
+            await _sleep_interruptible(state, delay)
+            continue
         state.failed = True
-        state.geo = True
-        state.error_code = "GEO_BLOCKED"
-        state.error_reason = (music.clean_error_message(exc)
-                              or "The video is not available in this region.")
-    except music.DownloadFailedError as exc:
-        state.failed = True
-        state.error_code = exc.code or "DOWNLOAD_FAILED"
-        state.error_reason = exc.reason or "Download failed."
-    except Exception as exc:
-        state.failed = True
-        state.error_code = "INTERNAL_ERROR"
-        state.error_reason = (music.clean_error_message(exc)
-                              or exc.__class__.__name__)
+        state.geo = geo
+        state.error_code = code
+        state.error_reason = reason
+        break
     if state.cancelled:
         await _discard_cancelled(state)
     state.event.set()
@@ -349,7 +440,7 @@ async def _discard_cancelled(state):
         except OSError:
             pass
 
-async def _enqueue(song_info, song_id, url, from_playlist=False):
+async def _enqueue(song_info, song_id, url, from_playlist=False, batch_id=None):
     if not song_id or not url:
         return
     untrash_song(song_id)
@@ -381,6 +472,7 @@ async def _enqueue(song_info, song_id, url, from_playlist=False):
             "song_id": song_id,
             "state": state,
             "from_playlist": from_playlist,
+            "batch_id": batch_id,
         })
     if spawn and not cached_ready:
         asyncio.create_task(_start_download(state, url, duration))
@@ -394,22 +486,32 @@ async def _try_flush():
     async with _pending_lock:
         if not pending_songs:
             return
-        # Flush only the longest run of finished downloads at the front of the
-        # batch, so playback can start while later tracks are still fetching
-        # without ever reordering the playlist.
-        ready = 0
-        while ready < len(pending_songs):
-            state = pending_songs[ready]["state"]
-            if not (state.ready or state.failed):
-                break
-            ready += 1
-        if ready == 0:
+        # Flush every finished download immediately so songs appear in the
+        # queue as soon as they are ready, even if an earlier track is still
+        # waiting on a retry.
+        flushed = []
+        remaining = []
+        for entry in pending_songs:
+            state = entry["state"]
+            if state.ready or state.failed:
+                flushed.append(entry)
+            else:
+                remaining.append(entry)
+        if not flushed:
             return
-        flushed = pending_songs[:ready]
-        del pending_songs[:ready]
+        pending_songs[:] = remaining
         still_pending_ids = {entry["song_id"] for entry in pending_songs}
         for entry in flushed:
             state = entry["state"]
+            batch_id = entry.get("batch_id")
+            if batch_id is not None:
+                batch = _playlist_batches.get(batch_id)
+                if batch is not None:
+                    batch["done"] += 1
+                    if state.failed:
+                        batch["failed"] += 1
+                    if batch["done"] >= batch["total"]:
+                        _playlist_batches.pop(batch_id, None)
             if entry["song_id"] not in still_pending_ids:
                 _known_downloads.pop(entry["song_id"], None)
             if state.failed:
@@ -431,7 +533,9 @@ async def _try_flush():
             display["song_cover"] = info.pop("song_cover", None)
             songs_queue.append(info)
             id_queue.append(entry["song_id"])
-            announcements.append((display, number))
+            announcements.append((
+                display, number, bool(entry.get("from_playlist", False))
+            ))
     if announcements or failures:
         save_cache()
         _notify_flush(announcements, failures)
@@ -466,13 +570,56 @@ async def download_progress():
 def pending_count():
     return len(pending_songs)
 
+
+async def playlist_batches():
+    """Snapshot active playlist download batches for progress display."""
+    async with _pending_lock:
+        result = []
+        for batch_id, batch in list(_playlist_batches.items()):
+            done = batch["done"]
+            failed = batch["failed"]
+            for entry in pending_songs:
+                if entry.get("batch_id") != batch_id:
+                    continue
+                state = entry["state"]
+                if state.ready or state.failed:
+                    done += 1
+                    if state.failed:
+                        failed += 1
+            total = batch["total"]
+            if done >= total:
+                continue
+            result.append({
+                "id": batch_id,
+                "title": batch.get("title") or "Playlist",
+                "cover": batch.get("cover"),
+                "total": total,
+                "done": done,
+                "failed": failed,
+            })
+        return result
+
 async def add(query):
-    global songs_queue, id_queue
+    global songs_queue, id_queue, _next_playlist_batch_id
     try:
         if music.is_playlist_url(query):
             title, entries, cover = await asyncio.to_thread(music.get_playlist_info, query)
+            batch_id = None
+            if entries:
+                _next_playlist_batch_id += 1
+                batch_id = _next_playlist_batch_id
+                _playlist_batches[batch_id] = {
+                    "title": title or "Playlist",
+                    "cover": cover,
+                    "total": len(entries),
+                    "done": 0,
+                    "failed": 0,
+                }
             for song_info, song_id, url in entries:
-                await _enqueue(song_info, song_id, url, from_playlist=True)
+                await _enqueue(
+                    song_info, song_id, url,
+                    from_playlist=True, batch_id=batch_id,
+                )
             return {"playlist": True, "playlist_name": title, "count": len(entries),
                     "playlist_cover": cover}
 
@@ -691,6 +838,7 @@ def clear_pending():
         else:
             state.cancelled = True
     pending_songs.clear()
+    _playlist_batches.clear()
     if ready_songs:
         trash_songs(ready_songs.values())
 

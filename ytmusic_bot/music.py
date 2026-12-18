@@ -89,6 +89,8 @@ def clean_error_message(exc):
 
 _FAILURE_CODE_HINTS = (
     ("BOT_CHECK", ("confirm you're not a bot", "not a bot", "sign in to confirm")),
+    ("RATE_LIMITED", ("http error 429", "too many requests", "rate limit",
+                      "rate-limit", "throttl")),
     ("AGE_RESTRICTED", ("age-restricted", "confirm your age", "age restricted")),
     ("PRIVATE_VIDEO", ("private video", "is private")),
     ("MEMBERS_ONLY", ("members-only", "join this channel", "members only")),
@@ -369,7 +371,15 @@ def get_playlist_info(playlist_url):
         url = e.get("webpage_url") or e.get("url") or f"https://www.youtube.com/watch?v={e.get('id')}"
         entries.append((_song_dict(e), e.get("id"), url))
     thumbnails = info.get("thumbnails") or []
-    cover = info.get("thumbnail") or (thumbnails[-1].get("url") if thumbnails else None)
+    cover = info.get("thumbnail")
+    if not cover and thumbnails:
+        best = max(
+            thumbnails,
+            key=lambda item: (item.get("width") or 0) * (item.get("height") or 0),
+        )
+        cover = best.get("url")
+    if not cover and entries:
+        cover = entries[0][0].get("song_cover")
     return info.get("title"), entries, cover
 
 

@@ -75,12 +75,16 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 
 | Variable | Default | Description |
 |---|---|---|
-| `MAX_CONCURRENT_DOWNLOADS` | `3` | Maximum parallel downloads (min 1) |
+| `MAX_CONCURRENT_DOWNLOADS` | `1` | Maximum parallel downloads (min 1); `1` downloads sequentially |
 | `MAX_CACHE` | `5` | Lookback window for `CLEAR_CACHE`; also the max songs listed individually in a batch announcement |
 | `MAX_DISPLAY` | `10` | Songs shown per queue page (1–25) |
 | `CLEAR_CACHE` | `FALSE` | Trim old songs from playback with the `MAX_CACHE` lookback |
 | `TRASH_RETENTION_HOURS` | `72` | Hours removed songs stay on disk before purge |
 | `SEARCH_LIMIT` | `5` | Search results offered in `/play` (1–25) |
+| `DOWNLOAD_RETRY_ATTEMPTS` | `4` | Retries after a transient download failure (rate limits, timeouts, bot checks, HTTP 403/5xx); `0` disables |
+| `DOWNLOAD_RETRY_BASE_DELAY` | `30` | Initial wait in seconds before retrying a failed download; doubles per retry (min 1) |
+| `DOWNLOAD_RETRY_MAX_DELAY` | `300` | Maximum wait in seconds between download retries |
+| `DOWNLOAD_RETRY_COOLDOWN` | `5` | Global pause in seconds before other download tasks resume after a throttling/transient failure |
 
 ### yt-dlp and audio
 
@@ -138,6 +142,9 @@ clamped to their allowed range).
   search result instead.
 - Downloaded files are integrity-checked cheaply (size, MP3 frame structure and
   end-of-file boundary) before use.
+- Transient download failures (HTTP 429, HTTP 403/5xx, timeouts, bot checks)
+  are retried with exponential backoff; other batch downloads continue after a
+  short global cooldown while the failed track waits to retry.
 - Playback and pending downloads are not auto-resumed after a restart; the
   queue and player panel are restored. If the bot was connected to a voice
   channel before shutdown, it automatically reconnects to that voice channel on
