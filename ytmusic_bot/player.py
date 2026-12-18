@@ -225,10 +225,12 @@ async def toggle_lyrics():
 async def apply_refreshed_lyrics(song_id, result):
     """Update the displayed lyrics after a forced refresh of the current song."""
     global _lyrics_song_id, _lyrics_result, _lyrics_loading
-    if not lyrics_enabled or not song_id:
+    if not lyrics_enabled or not song_id or result is None:
         return
     song = song_management.get_song()
     if song is None or song.get("song_id") != song_id:
+        return
+    if getattr(result, "error", False) and _lyrics_result is not None:
         return
     _cancel_lyrics_task()
     _lyrics_song_id = song_id
@@ -415,11 +417,18 @@ def build_panel_embed():
         embed.add_field(name="Lyrics", value=lyrics_text, inline=False)
     return embed
 
+def _panel_update_delay(progress_interval):
+    """When the lyrics board is open, its updater drives progress too."""
+    if lyrics_enabled:
+        return lyrics_lib.LYRICS_UPDATE_INTERVAL
+    return progress_interval
+
+
 async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
     global _last_panel_signature
     while panel_message is not None or _panel_reposting:
         if panel_message is None:
-            await asyncio.sleep(min(interval, 0.25))
+            await asyncio.sleep(min(_panel_update_delay(interval), 0.25))
             continue
         async with refresh_lock:
             message = panel_message
@@ -435,12 +444,7 @@ async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
                             # The panel may have just been reposted at the bottom.
                             if panel_message is message:
                                 break
-        if (lyrics_enabled and _lyrics_result is not None
-                and _lyrics_result.status == "ready"):
-            delay = min(interval, lyrics_lib.LYRICS_UPDATE_INTERVAL)
-        else:
-            delay = interval
-        await asyncio.sleep(delay)
+        await asyncio.sleep(_panel_update_delay(interval))
 
 def build_queue_embed(page):
     pages = song_management.page_count()

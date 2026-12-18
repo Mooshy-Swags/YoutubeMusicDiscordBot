@@ -3,7 +3,10 @@
 import asyncio
 import json
 import os
+import random
 import re
+import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -16,19 +19,25 @@ from .config import env_float, env_int
 from .paths import LYRICS_DIR as _LYRICS_DIR_PATH
 
 LYRICS_DIR = str(_LYRICS_DIR_PATH)
-LYRICS_LINES = env_int("LYRICS_LINES", 3, 1, 9)
+LYRICS_LINES = env_int("LYRICS_LINES", 5, 1, 9)
 if LYRICS_LINES % 2 == 0:
     LYRICS_LINES -= 1
-LYRICS_UPDATE_INTERVAL = env_float("LYRICS_UPDATE_INTERVAL", 1.0, 0.5)
+LYRICS_UPDATE_INTERVAL = env_float("LYRICS_UPDATE_INTERVAL", 2.0, 0.5)
 LYRICS_TIMEOUT = env_int("LYRICS_TIMEOUT", 10, 1)
+LYRICS_REQUEST_INTERVAL = env_float("LYRICS_REQUEST_INTERVAL", 0.75, 0.25)
+LYRICS_REQUEST_RETRIES = 3
 
 LRCLIB_BASE = "https://lrclib.net/api"
-USER_AGENT = "YouTubeMusicDiscordBot/1.0 (LRCLIB lyrics client)"
+USER_AGENT = (
+    "YouTubeMusicDiscordBot/1.0 "
+    "(https://github.com/Mooshy-Swags/YoutubeMusicDiscordBot)"
+)
 FIELD_LIMIT = 1024
 
 LOADING_TEXT = "Loading lyrics…"
 INSTRUMENTAL_TEXT = "Instrumental"
 UNAVAILABLE_TEXT = "No synced lyrics available."
+ERROR_TEXT = "Couldn't fetch lyrics."
 
 
 @dataclass(frozen=True)
@@ -49,10 +58,11 @@ class LyricsResult:
     artist_name: str = ""
     album_name: str = ""
     duration: float = 0.0
+    error: bool = False
 
 
-def unavailable_result():
-    return LyricsResult(status="unavailable")
+def unavailable_result(error=False):
+    return LyricsResult(status="unavailable", error=error)
 
 
 @dataclass
@@ -190,21 +200,6 @@ def to_romaji(text):
     return result
 
 
-def _bold_progress(text, fraction):
-    if fraction is None:
-        return _escape_markdown(text)
-    if fraction >= 1.0:
-        return f"**{_escape_markdown(text)}**"
-    chars = int(fraction * len(text))
-    if chars < 1:
-        chars = 1
-    if chars >= len(text):
-        return f"**{_escape_markdown(text)}**"
-    sung = _escape_markdown(text[:chars])
-    rest = _escape_markdown(text[chars:])
-    return f"**{sung}**{rest}"
-
-
 def _clip_field(text, limit=FIELD_LIMIT):
     """Clip rendered lyrics to Discord's field limit without breaking bold."""
     if len(text) <= limit:
@@ -233,18 +228,13 @@ def current_line_index(lines, elapsed):
     return index
 
 
-def _line_end_time(lines, index, song_duration):
-    if index + 1 < len(lines):
-        return lines[index + 1].time
-    start = lines[index].time
-    duration = _to_float(song_duration)
-    if duration > start:
-        return duration
-    return start + max(2.0, len(lines[index].text) * 0.15)
+def _render_line(text, active):
+    escaped = _escape_markdown(text)
+    return f"**{escaped}**" if active else escaped
 
 
 def render_window(lines, elapsed, song_duration=None, window_lines=None):
-    """Render the lyric window around elapsed, bolding the active line."""
+    """Render the line window around elapsed, bolding the active line."""
     if not lines:
         return ""
     size = window_lines or LYRICS_LINES
@@ -268,19 +258,11 @@ def render_window(lines, elapsed, song_duration=None, window_lines=None):
     rendered = []
     for j in range(start, end):
         line = lines[j]
-        fraction = None
-        if j == index:
-            end_time = _line_end_time(lines, j, song_duration)
-            span = end_time - line.time
-            if span <= 0:
-                fraction = 1.0
-            else:
-                fraction = (elapsed - line.time) / span
-                fraction = max(0.0, min(1.0, fraction))
+        active = j == index
         romaji = to_romaji(line.text)
         if romaji:
-            rendered.append(_bold_progress(romaji, fraction))
-        rendered.append(_bold_progress(line.text, fraction))
+            rendered.append(_render_line(romaji, active))
+        rendered.append(_render_line(line.text, active))
     return _clip_field("\n".join(rendered))
 
 
@@ -288,6 +270,8 @@ def render_field(result, elapsed, duration=None):
     """Return the value for the Lyrics field based on the current state."""
     if result is None:
         return LOADING_TEXT
+    if result.error:
+        return ERROR_TEXT
     if result.status == "instrumental":
         return INSTRUMENTAL_TEXT
     if result.status == "ready" and result.lines:
@@ -407,27 +391,56 @@ _BRACKET_RE = re.compile(
 )
 _TRACK_NOISE = (
     "official", "video", "audio", "lyric", "lyrics", "mv", "m/v",
-    "music video", "visualizer", "visualiser", "hd", "4k", "8k",
+    "music video", "music clip", "visualizer", "visualiser", "hd", "4k", "8k",
     "remaster", "remastered", "color coded", "color-coded", "eng sub",
+    "full version", "short version",
     "公式", "オフィシャル", "ミュージックビデオ", "ミュージック・ビデオ",
-    "リリックビデオ", "リリック・ビデオ", "リリック", "歌詞付き",
-    "歌詞あり", "歌詞", "動画", "高画質", "高音質", "フルバージョン",
+    "ミュージッククリップ", "リリックビデオ", "リリック・ビデオ", "リリック",
+    "歌詞付き", "歌詞あり", "歌詞", "動画", "高画質", "高音質", "フルバージョン",
+    "ショートバージョン", "フルサイズ", "公式ビデオ",
 )
 _TRAILING_NOISE_RE = re.compile(
     r"\s*(?:[-–—|:／/]\s*)?(?:"
-    r"official\s+(?:music\s+)?(?:video|audio|lyric\s+video)|"
-    r"lyric\s+video|music\s+video|visualizer|visualiser|mv|m/v|"
+    r"official\s+(?:music\s+)?(?:video|audio|lyric\s+video|music\s+clip|visuali[sz]er)|"
+    r"lyric\s+video|music\s+video|music\s+clip|visualizer|visualiser|mv|m/v|"
     r"公式\s*(?:mv|music\s*video|ミュージックビデオ|ミュージック・ビデオ|"
-    r"動画|オーディオ|音源)?|"
+    r"ミュージッククリップ|動画|オーディオ|音源|ビデオ)?|"
     r"オフィシャル\s*(?:mv|music\s*video|ミュージックビデオ|"
-    r"ミュージック・ビデオ|動画)?|"
-    r"ミュージックビデオ|ミュージック・ビデオ|リリックビデオ|"
-    r"リリック・ビデオ|歌詞付き|歌詞あり|歌詞|full\s*ver\.?|short\s*ver\.?"
+    r"ミュージック・ビデオ|動画|ビデオ)?|"
+    r"ミュージックビデオ|ミュージック・ビデオ|ミュージッククリップ|"
+    r"リリックビデオ|リリック・ビデオ|公式ビデオ|"
+    r"歌詞付き|歌詞あり|歌詞|full\s*(?:ver\.?|version)|"
+    r"short\s*(?:ver\.?|version)|フルバージョン|ショートバージョン|フルサイズ"
     r")\s*$",
     re.IGNORECASE,
 )
-_QUOTED_TITLE_RE = re.compile(r"^.+?[「『](.+?)[」』]\s*$")
+_QUOTED_RE = re.compile(r"[「『]([^」』]+)[」』]")
 _TITLE_SEPARATOR_RE = re.compile(r"\s+[-–—/]\s+|\s*[|｜]\s*")
+_LEADING_BRACKET_RE = re.compile(
+    r"^[\(\[\{【]\s*([^\)\]\}】]+)\s*[\)\]\}】]\s*(.+)$"
+)
+_FEAT_BRACKET_RE = re.compile(
+    r"\s*[\(\[\{【][^\)\]\}】]*(?:\bfeat\.|\bfeat\b|\bft\.|\bft\b|\bfeaturing\b)"
+    r"[^\)\]\}】]*[\)\]\}】]\s*",
+    re.IGNORECASE,
+)
+_TRAILING_FEAT_RE = re.compile(
+    r"\s*(?:[-–—|:]\s*)?(?:\bfeat\.|\bfeat\b|\bft\.|\bft\b|\bfeaturing\b)\s*.+$",
+    re.IGNORECASE,
+)
+
+
+def _strip_feat_credit(text):
+    value = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if not value:
+        return ""
+    previous = None
+    while value != previous:
+        previous = value
+        value = _FEAT_BRACKET_RE.sub(" ", value)
+        value = _TRAILING_FEAT_RE.sub("", value)
+        value = value.strip(" -–—|:／/")
+    return re.sub(r"\s+", " ", value).strip()
 
 
 def _is_track_noise(body):
@@ -459,7 +472,8 @@ def clean_artist_name(artist):
     original = value
     value = re.sub(r"\s*-\s*Topic\s*$", "", value, flags=re.IGNORECASE)
     value = re.sub(
-        r"\s*Official\s+YouTube\s+Channel\s*$", "", value, flags=re.IGNORECASE
+        r"\s*Official\s+(?:Artist\s+)?(?:YouTube\s+)?Channel\s*$",
+        "", value, flags=re.IGNORECASE,
     )
     value = re.sub(
         r"\s*公式\s*(?:YouTube\s*)?チャンネル\s*$",
@@ -470,6 +484,7 @@ def clean_artist_name(artist):
         "", value, flags=re.IGNORECASE,
     )
     value = re.sub(r"\s*公式\s*$", "", value)
+    value = re.sub(r"\s*チャンネル\s*$", "", value)
     value = re.sub(r"\s*VEVO\s*$", "", value, flags=re.IGNORECASE)
     value = re.sub(r"\s+", " ", value).strip()
     return value or original
@@ -490,12 +505,23 @@ def _strip_artist_prefix(track, artist):
 
 
 def _extract_quoted_title(track):
-    match = _QUOTED_TITLE_RE.match(str(track or "").strip())
-    if match:
-        inner = match.group(1).strip()
-        if inner:
-            return inner
-    return ""
+    matches = list(_QUOTED_RE.finditer(str(track or "").strip()))
+    if not matches:
+        return ""
+    inner = matches[-1].group(1).strip()
+    return inner
+
+
+def _leading_bracket_parts(track):
+    value = unicodedata.normalize("NFKC", str(track or "")).strip()
+    match = _LEADING_BRACKET_RE.match(value)
+    if not match:
+        return None
+    bracket = match.group(1).strip()
+    rest = match.group(2).strip()
+    if not bracket or not rest or _is_track_noise(bracket):
+        return None
+    return bracket, rest
 
 
 def _add_unique(values, value):
@@ -518,7 +544,12 @@ def _artist_from_title(title):
     value = unicodedata.normalize("NFKC", str(title or "")).strip()
     if not value:
         return ""
-    matches = list(re.finditer(r"[「『]([^」』]+)[」』]", value))
+    leading = _leading_bracket_parts(value)
+    if leading is not None:
+        bracket, _rest = leading
+        if len(bracket) <= 50:
+            return clean_artist_name(bracket)
+    matches = list(_QUOTED_RE.finditer(value))
     if not matches:
         return ""
     prefix = value[:matches[-1].start()].strip()
@@ -561,22 +592,56 @@ def _artist_variants(song):
 
 def _track_variants(song, artists):
     variants = []
+
+    def add_track(value):
+        value = re.sub(r"\s+", " ", str(value or "")).strip()
+        if not value:
+            return
+        without_feat = _strip_feat_credit(value)
+        if without_feat and without_feat.casefold() != value.casefold():
+            _add_unique(variants, without_feat)
+        _add_unique(variants, value)
+
     if song.get("song_track"):
-        _add_unique(variants, clean_track_name(song.get("song_track")))
+        add_track(clean_track_name(song.get("song_track")))
     title = clean_track_name(song.get("song_name"))
     if title:
         for artist in artists:
-            stripped = _strip_artist_prefix(title, artist)
-            if stripped != title:
-                _add_unique(variants, stripped)
+            without_artist = _strip_artist_prefix(title, artist)
+            if without_artist != title:
+                add_track(without_artist)
         quoted = _extract_quoted_title(title)
         if quoted:
-            _add_unique(variants, quoted)
+            add_track(quoted)
+        leading = _leading_bracket_parts(title)
+        if leading is not None:
+            bracket, rest = leading
+            if any(
+                bracket.casefold() in artist.casefold()
+                or artist.casefold() in bracket.casefold()
+                for artist in artists
+            ):
+                add_track(rest)
         separators = list(_TITLE_SEPARATOR_RE.finditer(title))
+        fallback_parts = []
         if separators:
-            tail = title[separators[-1].end():].strip()
-            _add_unique(variants, tail)
-        _add_unique(variants, title)
+            last = separators[-1]
+            prefix = title[:last.start()].strip()
+            suffix = title[last.end():].strip()
+            norm_artists = {_normalize_match_text(artist) for artist in artists}
+            suffix_is_artist = _normalize_match_text(suffix) in norm_artists
+            prefix_is_artist = _normalize_match_text(prefix) in norm_artists
+            if suffix_is_artist:
+                if prefix:
+                    add_track(prefix)
+            elif prefix_is_artist:
+                if suffix:
+                    add_track(suffix)
+            else:
+                fallback_parts = [suffix, prefix]
+        add_track(title)
+        for part in fallback_parts:
+            add_track(part)
     return variants
 
 
@@ -617,25 +682,77 @@ def extract_query_metadata(song):
     return variants[0] if variants else LyricsQuery()
 
 
+class LyricsRequestError(Exception):
+    """Raised when LRCLIB cannot be reached after retries."""
+
+
+_request_lock = threading.Lock()
+_next_request_at = 0.0
+
+
+def _retry_wait(attempt, retry_after=None):
+    wait = None
+    if retry_after is not None:
+        try:
+            wait = float(str(retry_after).strip())
+        except (TypeError, ValueError):
+            wait = None
+    if wait is None:
+        wait = min(2.0 * (attempt + 1), 10.0)
+    wait = max(0.5, min(wait, 60.0))
+    return wait * (1.0 + random.uniform(0.0, 0.25))
+
+
 def _request_json(url, timeout=None):
+    global _next_request_at
     timeout = LYRICS_TIMEOUT if timeout is None else timeout
     request = urllib.request.Request(
         url,
         headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
-        return json.loads(raw.decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        # 404 is a normal "no exact match" from /get; treat all HTTP errors as
-        # a failed lookup so search fallbacks can still run.
-        if exc.code != 404:
-            print(f"[lyrics] LRCLIB HTTP {exc.code} for {url}")
-        return None
-    except Exception as exc:
-        print(f"[lyrics] LRCLIB request failed: {exc!r}")
-        return None
+    last_error = None
+    for attempt in range(LYRICS_REQUEST_RETRIES):
+        with _request_lock:
+            wait = _next_request_at - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    raw = response.read()
+                data = json.loads(raw.decode("utf-8", "replace"))
+                _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+                return data
+            except urllib.error.HTTPError as exc:
+                code = exc.code
+                _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+                if code == 404:
+                    return None
+                if code in (429, 500, 502, 503, 504):
+                    headers = getattr(exc, "headers", None)
+                    retry_after = (
+                        headers.get("Retry-After") if headers is not None else None
+                    )
+                    delay = _retry_wait(attempt, retry_after)
+                    last_error = f"HTTP {code}"
+                    if attempt + 1 < LYRICS_REQUEST_RETRIES:
+                        print(f"[lyrics] LRCLIB HTTP {code}; retrying in {delay:.1f}s")
+                        _next_request_at = time.monotonic() + delay
+                        continue
+                    print(f"[lyrics] LRCLIB HTTP {code} after retries for {url}")
+                    break
+                print(f"[lyrics] LRCLIB HTTP {code} for {url}")
+                return None
+            except Exception as exc:
+                last_error = repr(exc)
+                _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+                delay = _retry_wait(attempt)
+                if attempt + 1 < LYRICS_REQUEST_RETRIES:
+                    print(f"[lyrics] LRCLIB request failed ({exc!r}); retrying in {delay:.1f}s")
+                    _next_request_at = time.monotonic() + delay
+                    continue
+                print(f"[lyrics] LRCLIB request failed after retries: {exc!r}")
+                break
+    raise LyricsRequestError(last_error or "Lyrics request failed")
 
 
 def _build_url(path, params):
@@ -790,17 +907,23 @@ def _lookup_record_sync(song):
         return None
     primary = queries[0]
 
-    if primary.track and primary.artist and primary.album and primary.duration > 0:
-        exact = _request_json(_build_url("/get", {
+    if primary.track and primary.artist and primary.duration > 0:
+        base_params = {
             "track_name": primary.track,
             "artist_name": primary.artist,
-            "album_name": primary.album,
             "duration": int(round(primary.duration)),
-        }))
-        if isinstance(exact, dict):
-            result = _record_to_result(exact)
-            if result is not None and result.status in ("ready", "instrumental"):
-                return result
+        }
+        get_params = []
+        if primary.album:
+            get_params.append({**base_params, "album_name": primary.album})
+        get_params.append(base_params)
+        for params in get_params:
+            exact = _request_json(_build_url("/get", params))
+            if isinstance(exact, dict):
+                result = _record_to_result(exact)
+                if result is not None and result.status in ("ready", "instrumental"):
+                    return result
+                break
 
     candidates = []
 
@@ -880,10 +1003,18 @@ def lookup_lyrics(song):
     """Blocking LRCLIB lookup for a song; saves ready/instrumental results."""
     try:
         result = _lookup_record_sync(song)
+    except LyricsRequestError as exc:
+        print(f"[lyrics] LRCLIB unavailable: {exc}")
+        return unavailable_result(error=True)
     except Exception as exc:
         print(f"[lyrics] lookup error: {exc!r}")
-        return unavailable_result()
+        return unavailable_result(error=True)
     if result is None:
+        if isinstance(song, dict):
+            print(
+                "[lyrics] no synced lyrics found for "
+                f"{song.get('song_name')!r} / {song.get('song_artist')!r}"
+            )
         return unavailable_result()
     if result.status in ("ready", "instrumental"):
         save_lyrics(song.get("song_id") if isinstance(song, dict) else None, result)
@@ -925,7 +1056,7 @@ async def fetch_lyrics_async(song):
         raise
     except Exception as exc:
         print(f"[lyrics] fetch error: {exc!r}")
-        return unavailable_result()
+        return unavailable_result(error=True)
 
 
 async def refresh_lyrics_async(song):
@@ -933,9 +1064,8 @@ async def refresh_lyrics_async(song):
     song_id = song.get("song_id") if isinstance(song, dict) else None
     if not song_id:
         return await asyncio.to_thread(lookup_lyrics, song)
-    # Remove the cached file first so concurrent normal reads also wait for
-    # the fresh lookup rather than serving stale lyrics.
-    delete_lyrics(song_id)
+    # Do not delete the old file until we know the refresh result: a rate
+    # limit or network failure should leave the existing cache intact.
     task = _start_lookup_task(song_id, song)
     try:
         result = await asyncio.shield(task)
@@ -943,7 +1073,11 @@ async def refresh_lyrics_async(song):
         raise
     except Exception as exc:
         print(f"[lyrics] refresh error: {exc!r}")
-        return unavailable_result()
-    if result is not None and result.status in ("ready", "instrumental"):
+        return unavailable_result(error=True)
+    if result is None:
+        result = unavailable_result()
+    if result.status in ("ready", "instrumental"):
         save_lyrics(song_id, result)
-    return result if result is not None else unavailable_result()
+    elif not result.error:
+        delete_lyrics(song_id)
+    return result

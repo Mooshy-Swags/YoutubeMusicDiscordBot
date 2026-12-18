@@ -417,14 +417,18 @@ async def refreshlyrics(interaction: discord.Interaction):
     ready = 0
     instrumental = 0
     unavailable = 0
+    failed = 0
     current_song = song_management.get_song()
     current_id = current_song.get("song_id") if current_song else None
     current_result = None
     for item in results:
         if isinstance(item, BaseException):
-            unavailable += 1
+            failed += 1
             continue
         song_id, result = item
+        if getattr(result, "error", False):
+            failed += 1
+            continue
         if result.status == "ready":
             ready += 1
         elif result.status == "instrumental":
@@ -440,6 +444,8 @@ async def refreshlyrics(interaction: discord.Interaction):
         summary += f", {instrumental} instrumental"
     if unavailable:
         summary += f", {unavailable} unavailable"
+    if failed:
+        summary += f", {failed} failed"
     summary += "."
     await interaction.followup.send(summary, ephemeral=True)
 
