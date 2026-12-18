@@ -39,6 +39,7 @@ ANNOUNCE_DEBOUNCE = env_float("ANNOUNCE_DEBOUNCE", 0.75, 0.05)
 PROGRESS_UPDATE_INTERVAL = env_float("PROGRESS_UPDATE_INTERVAL", 2.5, 0.25)
 SEEK_STEP = env_int("SEEK_STEP", 15, 1)
 PLAYLIST_GEO_TIMEOUT = env_int("PLAYLIST_GEO_TIMEOUT", 15, 5)
+SINGLE_GEO_TIMEOUT = env_int("SINGLE_GEO_TIMEOUT", 30, 5)
 _announce_buffer = []
 _announce_task = None
 
@@ -1091,36 +1092,6 @@ def build_failure_embed(song, geo=False, code=None, reason=None):
     return embed
 
 
-def build_batch_summary_embed(announcements, failures):
-    """Embed summary used instead of sending many individual cards at once."""
-    embed = discord.Embed(
-        title="Batch download summary",
-        color=discord.Color.blurple(),
-    )
-    if announcements:
-        names = ", ".join(
-            clip_text(item[0].get("song_name") or "Unknown title", 60)
-            for item in announcements[:10]
-        )
-        if len(announcements) > 10:
-            names += f" (+{len(announcements) - 10} more)"
-        embed.description = f"Queued {len(announcements)} song(s)."
-        embed.add_field(name="Queued", value=clip_text(names, 1024), inline=False)
-    if failures:
-        lines = []
-        for song, _geo, _playlist, code, _reason in failures[:5]:
-            label = clip_text(song.get("song_name") or "Unknown title", 60)
-            lines.append(f"• {label} — {code}")
-        if len(failures) > 5:
-            lines.append(f"+{len(failures) - 5} more")
-        embed.add_field(
-            name=f"Failed ({len(failures)})",
-            value=clip_text("\n".join(lines), 1024),
-            inline=False,
-        )
-    return embed
-
-
 def build_download_embed(song, number):
     """Card shown once a song has finished downloading."""
     embed = discord.Embed(
@@ -1299,76 +1270,81 @@ def cancel_announcements():
 
 
 async def _announce(announcements, failures):
-    if not (announcements or (failures or [])):
+    if not (announcements or failures):
         return
     direct_announcements = [
         item for item in announcements
         if len(item) < 3 or not item[2]
     ]
-    playlist_geo = [song for song, geo, playlist, _code, _reason in failures
-                    if geo and playlist]
-    single_geo = [song for song, geo, playlist, _code, _reason in failures
-                  if geo and not playlist]
+    single_geo = [
+        song
+        for song, geo, playlist, _code, _reason, _batch_id in failures
+        if geo and not playlist
+    ]
     direct_failures = [item for item in failures if not item[2]]
-    count = len(direct_announcements) + len(direct_failures)
-    if count:
-        if count > song_management.MAX_CACHE:
-            embed = build_batch_summary_embed(
-                direct_announcements, direct_failures
-            )
+    if direct_announcements or direct_failures:
+        embeds = [
+            build_download_embed(item[0], _current_number(item[0], item[1]))
+            for item in direct_announcements
+        ]
+        for song, geo, _playlist, code, reason, _batch_id in direct_failures:
+            embeds.append(build_failure_embed(song, geo, code, reason))
+        for start in range(0, len(embeds), 10):
             try:
-                await channel.send(embed=embed)
-            except Exception as e:
-                print(f"[player] announcement failed: {e!r}")
-        else:
-            embeds = [build_download_embed(item[0], _current_number(item[0], item[1]))
-                      for item in direct_announcements]
-            for song, geo, _playlist, code, reason in direct_failures:
-                embeds.append(build_failure_embed(song, geo, code, reason))
-            try:
-                await channel.send(embeds=embeds)
+                await channel.send(embeds=embeds[start:start + 10])
             except Exception as e:
                 print(f"[player] announcement failed: {e!r}")
     if single_geo:
         await _offer_alternatives(single_geo[0])
-    for song in playlist_geo:
-        await _offer_playlist_alternatives(song)
     schedule_panel_repost()
 
 
-async def _offer_playlist_alternatives(song):
-    """Offer alternatives for a geo-blocked playlist song with auto-pick fallback."""
+async def _prompt_playlist_replacement(song, batch_id=None):
+    """Ask for a geo-block replacement and return the selected option."""
+    if channel is None:
+        return None
     try:
         alternatives = await song_management.find_alternatives(song)
     except Exception as e:
-        print(f"[player] auto replacement search failed: {e!r}")
-        return
+        print(f"[player] replacement search failed: {e!r}")
+        return None
     if not alternatives:
-        return
+        return None
     options = alternatives.get("options") or []
     if not options:
-        return
+        return None
     query = alternatives.get("query") or ""
+    requester_id = song.get("requester_id") or last_user_id
     embed = build_search_embed(query, options)
+    if requester_id:
+        embed.description = f"<@{requester_id}>\n{embed.description}"
     embed.set_footer(
         text=(
             "That video is geo-blocked — auto-selecting the first result "
             f"in {PLAYLIST_GEO_TIMEOUT}s."
         )
     )
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
     view = SearchView(
         options,
         query,
-        last_user_id,
+        requester_id,
         timeout=PLAYLIST_GEO_TIMEOUT,
         auto_pick_on_timeout=True,
+        selection_future=future,
     )
     try:
-        message = await channel.send(embed=embed, view=view)
+        message = await channel.send(
+            embed=embed,
+            view=view,
+            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+        )
     except Exception as e:
         print(f"[player] playlist alternative prompt failed: {e!r}")
-        return
+        return None
     view.message = message
+    return await future
 
 
 async def _offer_alternatives(song):
@@ -1380,11 +1356,29 @@ async def _offer_alternatives(song):
         return
     if alternatives is None:
         return
+    requester_id = song.get("requester_id") or last_user_id
     embed = build_search_embed(alternatives["query"], alternatives["options"])
-    embed.set_footer(text="That video is geo-blocked — pick another upload.")
-    view = SearchView(alternatives["options"], alternatives["query"], last_user_id)
+    if requester_id:
+        embed.description = f"<@{requester_id}>\n{embed.description}"
+    embed.set_footer(
+        text=(
+            "That video is geo-blocked — auto-selecting the first result "
+            f"in {SINGLE_GEO_TIMEOUT}s."
+        )
+    )
+    view = SearchView(
+        alternatives["options"],
+        alternatives["query"],
+        requester_id,
+        timeout=SINGLE_GEO_TIMEOUT,
+        auto_pick_on_timeout=True,
+    )
     try:
-        message = await channel.send(embed=embed, view=view)
+        message = await channel.send(
+            embed=embed,
+            view=view,
+            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+        )
     except Exception as e:
         print(f"[player] alternative search failed: {e!r}")
         return
@@ -1420,6 +1414,7 @@ async def on_songs_flushed(announcements, failures, generation=None):
 
 song_management.set_flush_hook(on_songs_flushed)
 song_management.set_download_hook(on_download_progress)
+song_management.set_geo_replacement_hook(_prompt_playlist_replacement)
 
 load_state()
 

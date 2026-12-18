@@ -36,6 +36,7 @@ _known_downloads = {}
 _song_locks = {}
 _flush_hook = None
 _download_hook = None
+_geo_replacement_hook = None
 _playlist_batches = {}
 _next_playlist_batch_id = 0
 
@@ -322,7 +323,26 @@ async def _wait_for_download_cooldown(state):
         await asyncio.sleep(min(remaining, 1.0))
 
 
-async def _start_download(state, url, expected_duration=None):
+async def _resolve_replacement_option(option):
+    url = option.get("url")
+    if not url:
+        return None, None, None
+    try:
+        song_info, song_id, page_url = await asyncio.to_thread(
+            music.get_song_info, url
+        )
+    except Exception as exc:
+        if music.is_geo_block(exc) or music.is_unavailable_error(exc):
+            return None, None, None
+        song_info = {k: v for k, v in option.items() if k != "url"}
+        song_id = song_info.get("song_id")
+        page_url = url
+    if isinstance(song_info, dict) and "url" in song_info:
+        song_info = {k: v for k, v in song_info.items() if k != "url"}
+    return song_info, song_id, page_url
+
+
+async def _start_download(state, url, expected_duration=None, entry=None):
     if state.cancelled:
         await _discard_cancelled(state)
         state.event.set()
@@ -351,20 +371,21 @@ async def _start_download(state, url, expected_duration=None):
         _notify_download()
         return
 
-    song_lock = _song_locks.setdefault(state.song_id, asyncio.Lock())
     retries_done = 0
+    replace_attempts = 0
     async with _download_semaphore:
-        async with song_lock:
-            while not state.cancelled:
-                await _wait_for_download_cooldown(state)
-                if state.cancelled:
-                    break
-                ok = None
-                failure = None
-                try:
-                    # Retries happen in place while holding the download slot,
-                    # so one song finishes (or exhausts retries) before the next
-                    # download begins.
+        while not state.cancelled:
+            await _wait_for_download_cooldown(state)
+            if state.cancelled:
+                break
+            ok = None
+            failure = None
+            song_lock = _song_locks.setdefault(state.song_id, asyncio.Lock())
+            try:
+                # Retries and geo replacements happen in place while holding
+                # the download slot, so one song's outcome is resolved before
+                # the next download begins.
+                async with song_lock:
                     if not state.cancelled:
                         ok = await asyncio.to_thread(
                             music.download_song,
@@ -372,53 +393,93 @@ async def _start_download(state, url, expected_duration=None):
                             url,
                             expected_duration,
                         )
-                except music.GeoBlockedError as exc:
-                    failure = (
-                        "GEO_BLOCKED",
-                        music.clean_error_message(exc)
-                        or "The video is not available in this region.",
-                        True,
+            except music.GeoBlockedError as exc:
+                failure = (
+                    "GEO_BLOCKED",
+                    music.clean_error_message(exc)
+                    or "The video is not available in this region.",
+                    True,
+                )
+            except music.DownloadFailedError as exc:
+                code = exc.code or "DOWNLOAD_FAILED"
+                failure = (
+                    code,
+                    exc.reason or "Download failed.",
+                    code == "GEO_BLOCKED",
+                )
+            except Exception as exc:
+                code, reason = music.classify_download_error(exc)
+                failure = (
+                    code or "INTERNAL_ERROR",
+                    music.clean_error_message(exc) or exc.__class__.__name__,
+                    False,
+                )
+            if state.cancelled:
+                break
+            if failure is None and ok:
+                state.ready = True
+                state.failed = False
+                state.error_code = None
+                state.error_reason = None
+                break
+            if failure is None:
+                failure = ("DOWNLOAD_FAILED", "Download failed.", False)
+            code, reason, geo = failure
+            if (geo and entry is not None and entry.get("from_playlist")
+                    and _geo_replacement_hook is not None
+                    and replace_attempts < 3):
+                replace_attempts += 1
+                old_id = state.song_id
+                try:
+                    option = await _geo_replacement_hook(
+                        dict(entry.get("song") or {}), entry.get("batch_id")
                     )
-                except music.DownloadFailedError as exc:
-                    failure = (
-                        exc.code or "DOWNLOAD_FAILED",
-                        exc.reason or "Download failed.",
-                        False,
-                    )
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
-                    code, reason = music.classify_download_error(exc)
-                    failure = (
-                        code or "INTERNAL_ERROR",
-                        music.clean_error_message(exc) or exc.__class__.__name__,
-                        False,
+                    print(
+                        f"[download] geo replacement prompt failed for "
+                        f"{old_id}: {exc!r}"
                     )
+                    option = None
                 if state.cancelled:
                     break
-                if failure is None and ok:
-                    state.ready = True
-                    state.failed = False
-                    state.error_code = None
-                    state.error_reason = None
-                    break
-                if failure is None:
-                    failure = ("DOWNLOAD_FAILED", "Download failed.", False)
-                code, reason, geo = failure
-                retryable = not geo and _is_retryable_download_error(code, reason)
-                if retryable and retries_done < DOWNLOAD_RETRY_ATTEMPTS:
-                    retries_done += 1
-                    delay = _download_retry_delay(retries_done)
-                    _set_download_cooldown(min(DOWNLOAD_RETRY_COOLDOWN, delay))
-                    print(
-                        f"[download] {state.song_id} failed ({code}); retry "
-                        f"{retries_done}/{DOWNLOAD_RETRY_ATTEMPTS} in {delay:.1f}s"
-                    )
-                    await _sleep_interruptible(state, delay)
-                    continue
-                state.failed = True
-                state.geo = geo
-                state.error_code = code
-                state.error_reason = reason
-                break
+                if option is not None:
+                    new_info, new_id, new_url = await _resolve_replacement_option(option)
+                    if state.cancelled:
+                        break
+                    if new_info is not None and new_id and new_url:
+                        requester_id = entry["song"].get("requester_id")
+                        new_info = dict(new_info)
+                        if requester_id is not None and "requester_id" not in new_info:
+                            new_info["requester_id"] = requester_id
+                        if _known_downloads.get(old_id) is state:
+                            _known_downloads.pop(old_id, None)
+                        state.song_id = new_id
+                        _known_downloads.setdefault(new_id, state)
+                        entry["song"] = new_info
+                        entry["song_id"] = new_id
+                        url = new_url
+                        expected_duration = new_info.get("song_duration")
+                        retries_done = 0
+                        print(f"[download] replaced {old_id} with {new_id}")
+                        continue
+            retryable = not geo and _is_retryable_download_error(code, reason)
+            if retryable and retries_done < DOWNLOAD_RETRY_ATTEMPTS:
+                retries_done += 1
+                delay = _download_retry_delay(retries_done)
+                _set_download_cooldown(min(DOWNLOAD_RETRY_COOLDOWN, delay))
+                print(
+                    f"[download] {state.song_id} failed ({code}); retry "
+                    f"{retries_done}/{DOWNLOAD_RETRY_ATTEMPTS} in {delay:.1f}s"
+                )
+                await _sleep_interruptible(state, delay)
+                continue
+            state.failed = True
+            state.geo = geo
+            state.error_code = code
+            state.error_reason = reason
+            break
     if state.cancelled:
         await _discard_cancelled(state)
     state.event.set()
@@ -467,15 +528,16 @@ async def _enqueue(song_info, song_id, url, from_playlist=False, batch_id=None):
             state = _DownloadState(song_id)
             state.ready = cached_ready
             _known_downloads[song_id] = state
-        pending_songs.append({
+        entry = {
             "song": song_info,
             "song_id": song_id,
             "state": state,
             "from_playlist": from_playlist,
             "batch_id": batch_id,
-        })
+        }
+        pending_songs.append(entry)
     if spawn and not cached_ready:
-        asyncio.create_task(_start_download(state, url, duration))
+        asyncio.create_task(_start_download(state, url, duration, entry=entry))
     await _try_flush()
     _notify_download()
 
@@ -517,6 +579,7 @@ async def _try_flush():
                 code = state.error_code or ("GEO_BLOCKED" if state.geo else "DOWNLOAD_FAILED")
                 if batch is not None:
                     batch.setdefault("failures", []).append({
+                        "song_id": entry["song_id"],
                         "song_name": entry["song"].get("song_name") or "Unknown title",
                         "code": code,
                         "geo": bool(state.geo),
@@ -527,6 +590,7 @@ async def _try_flush():
                     entry.get("from_playlist", False),
                     code,
                     state.error_reason,
+                    batch_id,
                 ))
                 continue
             info = entry["song"]
@@ -555,6 +619,11 @@ def set_flush_hook(func):
 def _notify_flush(announcements, failures):
     if _flush_hook is not None:
         asyncio.create_task(_flush_hook(announcements, failures, queue_generation))
+
+def set_geo_replacement_hook(func):
+    global _geo_replacement_hook
+    _geo_replacement_hook = func
+
 
 def set_download_hook(func):
     global _download_hook
@@ -616,9 +685,71 @@ async def playlist_batches():
             })
         return result
 
-async def add(query):
+async def _add_id_playlist(ids, requester_id=None):
+    """Build a pseudo-playlist download batch from bare YouTube video IDs."""
+    global _next_playlist_batch_id
+    title = "Custom playlist"
+    _next_playlist_batch_id += 1
+    batch_id = _next_playlist_batch_id
+    batch = {
+        "title": title,
+        "cover": None,
+        "total": len(ids),
+        "done": 0,
+        "failed": 0,
+        "failures": [],
+    }
+    _playlist_batches[batch_id] = batch
+    for video_id in ids:
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        song_info = None
+        page_url = url
+        song_id = video_id
+        try:
+            song_info, found_id, page_url = await asyncio.to_thread(
+                music.get_song_info, url
+            )
+            song_id = found_id or video_id
+        except Exception as exc:
+            if music.is_geo_block(exc) or music.is_unavailable_error(exc):
+                song_info = await asyncio.to_thread(music.get_unplayable_info, url)
+            if song_info is None:
+                song_info = {
+                    "song_id": video_id,
+                    "song_name": video_id,
+                    "song_artist": "Unknown artist",
+                    "song_duration": None,
+                    "song_cover": None,
+                }
+        if isinstance(song_info, dict) and "url" in song_info:
+            song_info = {k: v for k, v in song_info.items() if k != "url"}
+        if requester_id is not None and isinstance(song_info, dict):
+            song_info = dict(song_info)
+            song_info["requester_id"] = requester_id
+        if not batch.get("cover") and isinstance(song_info, dict):
+            cover = song_info.get("song_cover")
+            if cover:
+                batch["cover"] = cover
+        await _enqueue(
+            song_info, song_id, page_url,
+            from_playlist=True, batch_id=batch_id,
+        )
+    return {
+        "playlist": True,
+        "playlist_name": title,
+        "count": len(ids),
+        "playlist_cover": batch.get("cover"),
+    }
+
+
+async def add(query, requester_id=None):
     global songs_queue, id_queue, _next_playlist_batch_id
     try:
+        ids = music.parse_video_id_list(query)
+        if ids is not None and len(ids) == 1:
+            query = f"https://www.youtube.com/watch?v={ids[0]}"
+        elif ids is not None and len(ids) > 1:
+            return await _add_id_playlist(ids, requester_id)
         if music.is_playlist_url(query):
             title, entries, cover = await asyncio.to_thread(music.get_playlist_info, query)
             batch_id = None
@@ -634,6 +765,9 @@ async def add(query):
                     "failures": [],
                 }
             for song_info, song_id, url in entries:
+                if requester_id is not None and isinstance(song_info, dict):
+                    song_info = dict(song_info)
+                    song_info["requester_id"] = requester_id
                 await _enqueue(
                     song_info, song_id, url,
                     from_playlist=True, batch_id=batch_id,
@@ -658,6 +792,9 @@ async def add(query):
             if song is None:
                 return None
             return await _region_alternatives(song, query, exc)
+        if requester_id is not None and isinstance(song_info, dict):
+            song_info = dict(song_info)
+            song_info["requester_id"] = requester_id
         await _enqueue(song_info, song_id, url)
         return {**song_info, "playlist": False}
     except Exception:
@@ -702,7 +839,7 @@ async def _region_alternatives(song, url, exc):
     return {"search": True, "geo": True, **alternatives}
 
 
-async def add_selection(option):
+async def add_selection(option, requester_id=None):
     """Queue the search result the user picked."""
     url = option.get("url")
     if not url:
@@ -720,6 +857,9 @@ async def add_selection(option):
         song_info = {k: v for k, v in option.items() if k != "url"}
         song_id = song_info.get("song_id")
         page_url = url
+    if requester_id is not None and isinstance(song_info, dict):
+        song_info = dict(song_info)
+        song_info["requester_id"] = requester_id
     try:
         await _enqueue(song_info, song_id, page_url)
     except Exception:

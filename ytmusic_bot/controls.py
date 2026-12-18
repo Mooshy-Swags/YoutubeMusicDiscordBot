@@ -159,12 +159,13 @@ class SearchView(discord.ui.View):
     """Numbered buttons for search results; the chosen song is queued and downloaded."""
 
     def __init__(self, options, query, user_id, timeout=SEARCH_VIEW_TIMEOUT,
-                 auto_pick_on_timeout=False):
+                 auto_pick_on_timeout=False, selection_future=None):
         super().__init__(timeout=timeout)
         self.options = options
         self.query = query
         self.user_id = user_id
         self.auto_pick_on_timeout = auto_pick_on_timeout
+        self.selection_future = selection_future
         self._picked = False
         self.message = None
         self.buttons = []
@@ -218,7 +219,13 @@ class SearchView(discord.ui.View):
         name = player.clip_text(option.get("song_name") or "Unknown title", 80)
         embed = player.build_selected_embed(option)
         await self._edit_result(embed, interaction)
-        result = await song_management.add_selection(option)
+        if self.selection_future is not None:
+            if not self.selection_future.done():
+                self.selection_future.set_result(option)
+            return
+        result = await song_management.add_selection(
+            option, requester_id=self.user_id
+        )
         if result is None:
             failed = discord.Embed(
                 title="Selected",
@@ -237,6 +244,8 @@ class SearchView(discord.ui.View):
             return
         query = result.get("query") or ""
         embed = player.build_search_embed(query, options)
+        if self.user_id:
+            embed.description = f"<@{self.user_id}>\n{embed.description}"
         embed.set_footer(text="That video is geo-blocked — pick another upload.")
         view = SearchView(options, query, self.user_id)
         if interaction is not None:

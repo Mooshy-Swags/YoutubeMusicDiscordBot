@@ -51,7 +51,7 @@ into the data directory automatically on startup.
 
 ## Commands
 
-- `/play <query|url>` — search, queue a song/playlist or play a link
+- `/play <query|url|id1,id2,...>` — search, queue a song/playlist, a bare YouTube video ID, or a comma-separated list of 11-character video IDs as a sequential pseudo-playlist
 - `/queue` — show the queue panel
 - `/pause`, `/resume`, `/skip`, `/previous`
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
@@ -76,7 +76,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | Variable | Default | Description |
 |---|---|---|
 | `MAX_CONCURRENT_DOWNLOADS` | `1` | Maximum parallel downloads (min 1); `1` downloads sequentially |
-| `MAX_CACHE` | `5` | Lookback window for `CLEAR_CACHE`; also the max songs listed individually in a batch announcement |
+| `MAX_CACHE` | `5` | Lookback window for `CLEAR_CACHE` |
 | `MAX_DISPLAY` | `10` | Songs shown per queue page (1–25) |
 | `CLEAR_CACHE` | `FALSE` | Trim old songs from playback with the `MAX_CACHE` lookback |
 | `TRASH_RETENTION_HOURS` | `72` | Hours removed songs stay on disk before purge |
@@ -86,6 +86,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | `DOWNLOAD_RETRY_MAX_DELAY` | `300` | Maximum wait in seconds between download retries |
 | `DOWNLOAD_RETRY_COOLDOWN` | `5` | Global pause in seconds before other download tasks resume after a throttling/transient failure |
 | `PLAYLIST_GEO_TIMEOUT` | `15` | Seconds to wait for a choice when a geo-blocked playlist song offers alternatives before auto-picking the first result (min 5) |
+| `SINGLE_GEO_TIMEOUT` | `30` | Seconds to wait for a choice on single-song geo-block alternatives before auto-picking the first result (min 5) |
 
 ### yt-dlp and audio
 
@@ -139,8 +140,11 @@ clamped to their allowed range).
 
 - No browser cookies are used.
 - Some region-blocked search results fall back to a list of alternative uploads.
-  Geo-blocked songs in playlists/batches automatically queue the top alternative
-  search result instead.
+  Geo-blocked playlist songs prompt immediately before the next download starts
+  (auto-selecting the first result after `PLAYLIST_GEO_TIMEOUT` seconds) and
+  replacements fill the original slot. Single-song geo alternatives prompt for
+  `SINGLE_GEO_TIMEOUT` seconds before auto-selecting the first result. Alternative
+  prompts mention/ping the original requester in the embed.
 - Downloaded files are integrity-checked cheaply (size, MP3 frame structure and
   end-of-file boundary) before use.
 - Downloads run sequentially one at a time. Transient failures (HTTP 429,
@@ -148,11 +152,10 @@ clamped to their allowed range).
   before moving to the next track.
 - Playlist downloads use one updating cover embed formatted like a single-track
   download card, with a progress bar at the top and a `Failed` field summarizing
-  failed tracks. Geo-blocked playlist songs prompt for alternatives for
-  `PLAYLIST_GEO_TIMEOUT` seconds and auto-select the first result if the prompt
-  times out.
-- Bot chat messages, command responses, and error notices are all embeds; large
-  non-playlist download batches use an embed summary instead of plain text.
+  unresolved failures. Replacement selections fill the original failed slot in
+  that same embed. Non-playlist songs are announced individually; playlist and
+  comma-ID batches do not send per-track download cards or batch summaries.
+- Bot chat messages, command responses, and error notices are all embeds.
 - Playback and pending downloads are not auto-resumed after a restart; the
   queue and player panel are restored. If the bot was connected to a voice
   channel before shutdown, it automatically reconnects to that voice channel on

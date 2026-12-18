@@ -325,6 +325,22 @@ def search(query, limit=SEARCH_LIMIT):
     return options
 
 
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def parse_video_id_list(query):
+    """Return parsed YouTube video IDs when the input is a bare ID or comma list."""
+    if not isinstance(query, str):
+        return None
+    parts = [part.strip() for part in query.split(",")]
+    parts = [part for part in parts if part]
+    if not parts:
+        return None
+    if not all(_VIDEO_ID_RE.match(part) for part in parts):
+        return None
+    return parts
+
+
 def is_playlist_url(url):
     """True when the query should be expanded as a YouTube playlist.
 

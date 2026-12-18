@@ -150,7 +150,7 @@ async def play(interaction: discord.Interaction, query: str):
         await msg.edit(embed=_notice_embed("You are not in a voice channel."))
         return
     player.set_voice_channel(getattr(vc, "channel", None) or voice_channel)
-    song_info = await song_management.add(query)
+    song_info = await song_management.add(query, requester_id=interaction.user.id)
 
     if song_info is None:
         await msg.edit(embed=_notice_embed(f"Couldn't find or access `{query}`."))
@@ -160,11 +160,28 @@ async def play(interaction: discord.Interaction, query: str):
         options = song_info.get("options") or []
         search_query = song_info.get("query", query)
         embed = player.build_search_embed(search_query, options)
-        if song_info.get("geo"):
-            embed.set_footer(text="That video is geo-blocked — pick another upload.")
-        view = controls.SearchView(options, search_query, interaction.user.id)
+        geo = bool(song_info.get("geo"))
+        if geo:
+            embed.description = f"<@{interaction.user.id}>\n{embed.description}"
+            embed.set_footer(
+                text=(
+                    "That video is geo-blocked — auto-selecting the first "
+                    f"result in {player.SINGLE_GEO_TIMEOUT}s."
+                )
+            )
+        view = controls.SearchView(
+            options,
+            search_query,
+            interaction.user.id,
+            timeout=(player.SINGLE_GEO_TIMEOUT
+                     if geo else controls.SEARCH_VIEW_TIMEOUT),
+            auto_pick_on_timeout=geo,
+        )
+        send_kwargs = {"embed": embed, "view": view}
+        if geo:
+            send_kwargs["allowed_mentions"] = discord.AllowedMentions(users=True, roles=False, everyone=False)
         try:
-            message = await interaction.followup.send(embed=embed, view=view)
+            message = await interaction.followup.send(**send_kwargs)
         except Exception as exc:
             await msg.edit(embed=_notice_embed(f"Couldn't show search results: {exc}"))
             return
