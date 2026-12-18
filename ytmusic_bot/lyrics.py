@@ -25,6 +25,7 @@ if LYRICS_LINES % 2 == 0:
 LYRICS_UPDATE_INTERVAL = env_float("LYRICS_UPDATE_INTERVAL", 1.0, 0.5)
 LYRICS_TIMEOUT = env_int("LYRICS_TIMEOUT", 10, 1)
 LYRICS_REQUEST_INTERVAL = env_float("LYRICS_REQUEST_INTERVAL", 0.75, 0.25)
+LYRICS_OFFSET = env_float("LYRICS_OFFSET", 0.0)
 LYRICS_REQUEST_RETRIES = 3
 
 LRCLIB_BASE = "https://lrclib.net/api"
@@ -282,7 +283,8 @@ def render_field(result, elapsed, duration=None):
     if result.status == "instrumental":
         return INSTRUMENTAL_TEXT
     if result.status == "ready" and result.lines:
-        return render_window(result.lines, elapsed, duration) or UNAVAILABLE_TEXT
+        return (render_window(result.lines, elapsed + LYRICS_OFFSET, duration)
+                or UNAVAILABLE_TEXT)
     return UNAVAILABLE_TEXT
 
 

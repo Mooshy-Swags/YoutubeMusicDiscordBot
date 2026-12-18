@@ -123,6 +123,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | `LYRICS_UPDATE_INTERVAL` | `1.0` | Seconds between lyrics/progress panel updates while the lyrics board is open (min 0.5); this updater drives the progress bar too |
 | `LYRICS_TIMEOUT` | `10` | Timeout in seconds for LRCLIB requests |
 | `LYRICS_REQUEST_INTERVAL` | `0.75` | Minimum seconds between LRCLIB requests (min 0.25); requests are serialized and retried on HTTP 429/5xx |
+| `LYRICS_OFFSET` | `0.0` | Seconds added to playback time when syncing lyrics; positive highlights lines earlier, negative delays them (decimals allowed, e.g. `-1.0`, `1.5`) |
 
 The `📜` button next to the loop toggle enables live lyrics for the now-playing embed. Synced lyrics are fetched from LRCLIB, cached per song in `data/lyrics_cache/`, and reused offline; the current line is bolded and the display advances line-by-line as it plays. Japanese lines are displayed with a romaji transliteration line above them (powered by `pykakasi`), with both lines bolded together when active. Every lyric line is separated by a blank line in all songs, while each romaji/Japanese pair stays grouped together. Use `/refreshlyrics` to ignore existing files and force a fresh LRCLIB lookup for every queue song. Removed songs lose their cached lyrics when purged from the trash after `TRASH_RETENTION_HOURS`.
 
