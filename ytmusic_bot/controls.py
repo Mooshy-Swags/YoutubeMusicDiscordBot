@@ -158,11 +158,14 @@ class ControlView(discord.ui.View):
 class SearchView(discord.ui.View):
     """Numbered buttons for search results; the chosen song is queued and downloaded."""
 
-    def __init__(self, options, query, user_id, timeout=SEARCH_VIEW_TIMEOUT):
+    def __init__(self, options, query, user_id, timeout=SEARCH_VIEW_TIMEOUT,
+                 auto_pick_on_timeout=False):
         super().__init__(timeout=timeout)
         self.options = options
         self.query = query
         self.user_id = user_id
+        self.auto_pick_on_timeout = auto_pick_on_timeout
+        self._picked = False
         self.message = None
         self.buttons = []
         # Search results are limited to five, so a single button row suffices.
@@ -187,17 +190,34 @@ class SearchView(discord.ui.View):
             return False
         return True
 
+    async def _edit_result(self, embed, interaction=None):
+        if interaction is not None:
+            try:
+                await interaction.edit_original_response(embed=embed, view=None)
+            except (discord.NotFound, discord.HTTPException):
+                pass
+            return
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(embed=embed, view=None)
+        except (discord.NotFound, discord.HTTPException):
+            pass
+
     async def _pick(self, interaction: discord.Interaction, index: int):
         await interaction.response.defer()
+        await self._choose(index, interaction)
+
+    async def _choose(self, index, interaction=None):
+        if self._picked or not (0 <= index < len(self.options)):
+            return
+        self._picked = True
         for button in self.buttons:
             button.disabled = True
         option = self.options[index]
         name = player.clip_text(option.get("song_name") or "Unknown title", 80)
         embed = player.build_selected_embed(option)
-        try:
-            await interaction.edit_original_response(embed=embed, view=None)
-        except (discord.NotFound, discord.HTTPException):
-            pass
+        await self._edit_result(embed, interaction)
         result = await song_management.add_selection(option)
         if result is None:
             failed = discord.Embed(
@@ -206,10 +226,7 @@ class SearchView(discord.ui.View):
                 color=discord.Color.red(),
             )
             failed.set_footer(text="Skipped.")
-            try:
-                await interaction.edit_original_response(embed=failed, view=None)
-            except (discord.NotFound, discord.HTTPException):
-                pass
+            await self._edit_result(failed, interaction)
             return
         if result.get("search"):
             await self._show_alternatives(interaction, result)
@@ -222,13 +239,27 @@ class SearchView(discord.ui.View):
         embed = player.build_search_embed(query, options)
         embed.set_footer(text="That video is geo-blocked — pick another upload.")
         view = SearchView(options, query, self.user_id)
-        try:
-            await interaction.edit_original_response(embed=embed, view=view)
-        except (discord.NotFound, discord.HTTPException):
-            return
-        view.message = interaction.message
+        if interaction is not None:
+            try:
+                await interaction.edit_original_response(embed=embed, view=view)
+            except (discord.NotFound, discord.HTTPException):
+                return
+            view.message = interaction.message
+        else:
+            if self.message is None:
+                return
+            try:
+                await self.message.edit(embed=embed, view=view)
+            except (discord.NotFound, discord.HTTPException):
+                return
+            view.message = self.message
 
     async def on_timeout(self):
+        if self._picked:
+            return
+        if self.auto_pick_on_timeout and self.options:
+            await self._choose(0)
+            return
         if self.message is None:
             return
         try:

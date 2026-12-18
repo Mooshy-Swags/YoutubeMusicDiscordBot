@@ -25,7 +25,6 @@ queue_message = None
 download_message = None
 download_text = None
 playlist_download_messages = {}
-_DOWNLOAD_PROGRESS_INTERVAL = 1.0
 queue_page = 0
 refresh_lock = asyncio.Lock()
 download_lock = asyncio.Lock()
@@ -39,6 +38,7 @@ _saved_queue_message_id = None
 ANNOUNCE_DEBOUNCE = env_float("ANNOUNCE_DEBOUNCE", 0.75, 0.05)
 PROGRESS_UPDATE_INTERVAL = env_float("PROGRESS_UPDATE_INTERVAL", 2.5, 0.25)
 SEEK_STEP = env_int("SEEK_STEP", 15, 1)
+PLAYLIST_GEO_TIMEOUT = env_int("PLAYLIST_GEO_TIMEOUT", 15, 5)
 _announce_buffer = []
 _announce_task = None
 
@@ -542,13 +542,15 @@ async def _render_download():
             download_text = None
             return
         batches = await song_management.playlist_batches()
+        batch_ids = set()
         active_ids = set()
-        now = time.monotonic()
         for batch in batches:
             batch_id = batch.get("id")
             if batch_id is None:
                 continue
-            active_ids.add(batch_id)
+            batch_ids.add(batch_id)
+            if batch.get("active", int(batch.get("done") or 0) < int(batch.get("total") or 0)):
+                active_ids.add(batch_id)
             embed = build_playlist_download_embed(batch)
             signature = _embed_signature(embed)
             current = playlist_download_messages.get(batch_id)
@@ -561,18 +563,14 @@ async def _render_download():
                 playlist_download_messages[batch_id] = {
                     "message": message,
                     "signature": signature,
-                    "last_edit": now,
                 }
                 schedule_panel_repost()
                 continue
             if signature == current["signature"]:
                 continue
-            if now - current.get("last_edit", 0.0) < _DOWNLOAD_PROGRESS_INTERVAL:
-                continue
             try:
                 await current["message"].edit(embed=embed)
                 current["signature"] = signature
-                current["last_edit"] = now
             except (discord.NotFound, discord.HTTPException):
                 try:
                     message = await channel.send(embed=embed)
@@ -582,10 +580,9 @@ async def _render_download():
                 playlist_download_messages[batch_id] = {
                     "message": message,
                     "signature": signature,
-                    "last_edit": now,
                 }
         for batch_id in list(playlist_download_messages):
-            if batch_id in active_ids:
+            if batch_id in batch_ids:
                 continue
             await _delete_message(playlist_download_messages[batch_id]["message"])
             del playlist_download_messages[batch_id]
@@ -1114,8 +1111,7 @@ def build_download_embed(song, number):
 
 
 def build_playlist_download_embed(batch):
-    """Progress card for an active playlist download batch."""
-    name = clip_text(batch.get("title") or "Playlist", 256)
+    """Progress card for a playlist download, formatted like a track card."""
     total = max(0, int(batch.get("total") or 0))
     done = max(0, min(int(batch.get("done") or 0), total)) if total else 0
     failed = max(0, int(batch.get("failed") or 0))
@@ -1124,16 +1120,45 @@ def build_playlist_download_embed(batch):
     filled = round(ratio * 10)
     bar = UNIT * filled + EMPTY * (10 - filled)
     percent = int(ratio * 100) if total else 100
-    description = f"**{name}**\n{bar} {percent}%  ({done}/{total})"
+    progress_line = f"{bar} {percent}%  ({done}/{total} completed)"
     if failed:
-        description += f"  •  {failed} failed"
-    embed = discord.Embed(
-        title="Downloading playlist",
-        description=description,
-        color=discord.Color.blurple(),
-    )
-    embed.set_footer(text=f"{done}/{total} tracks processed")
-    cover = batch.get("cover")
+        progress_line += f"  •  {failed} failed"
+    playlist_name = clip_text(batch.get("title") or "Playlist", 256)
+    latest = batch.get("latest") or {}
+    song = latest.get("song")
+    if isinstance(song, dict):
+        title = clip_text(song.get("song_name") or "Unknown title", 256)
+        embed = discord.Embed(
+            title=title,
+            description=f"{progress_line}\nPlaylist: **{playlist_name}**",
+            color=discord.Color.green(),
+        )
+        embed.add_field(
+            name="Artist",
+            value=clip_text(song.get("song_artist") or "Unknown artist", 1024),
+            inline=True,
+        )
+        album = song.get("song_album")
+        if album:
+            embed.add_field(
+                name="Album",
+                value=clip_text(album, 1024),
+                inline=True,
+            )
+        number = latest.get("number")
+        footer = "Downloaded"
+        if number is not None:
+            footer += f" • now #{number} in the queue"
+        embed.set_footer(text=footer)
+        cover = song.get("song_cover") or batch.get("cover")
+    else:
+        embed = discord.Embed(
+            title=playlist_name,
+            description=progress_line,
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Preparing playlist download…")
+        cover = batch.get("cover")
     if cover:
         embed.set_image(url=cover)
     return embed
@@ -1269,12 +1294,12 @@ async def _announce(announcements, failures):
     if single_geo:
         await _offer_alternatives(single_geo[0])
     for song in playlist_geo:
-        await _queue_auto_replacement(song)
+        await _offer_playlist_alternatives(song)
     schedule_panel_repost()
 
 
-async def _queue_auto_replacement(song):
-    """Automatically queue the top search alternative for a geo-blocked song."""
+async def _offer_playlist_alternatives(song):
+    """Offer alternatives for a geo-blocked playlist song with auto-pick fallback."""
     try:
         alternatives = await song_management.find_alternatives(song)
     except Exception as e:
@@ -1285,22 +1310,27 @@ async def _queue_auto_replacement(song):
     options = alternatives.get("options") or []
     if not options:
         return
-    option = options[0]
+    query = alternatives.get("query") or ""
+    embed = build_search_embed(query, options)
+    embed.set_footer(
+        text=(
+            "That video is geo-blocked — auto-selecting the first result "
+            f"in {PLAYLIST_GEO_TIMEOUT}s."
+        )
+    )
+    view = SearchView(
+        options,
+        query,
+        last_user_id,
+        timeout=PLAYLIST_GEO_TIMEOUT,
+        auto_pick_on_timeout=True,
+    )
     try:
-        result = await song_management.add_selection(option)
+        message = await channel.send(embed=embed, view=view)
     except Exception as e:
-        print(f"[player] auto replacement failed: {e!r}")
+        print(f"[player] playlist alternative prompt failed: {e!r}")
         return
-    if result is None:
-        print(
-            "[player] auto replacement rejected for "
-            f"{song.get('song_name')!r}"
-        )
-    elif result.get("search"):
-        print(
-            "[player] auto replacement is also geo-blocked for "
-            f"{song.get('song_name')!r}"
-        )
+    view.message = message
 
 
 async def _offer_alternatives(song):

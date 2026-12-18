@@ -85,6 +85,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | `DOWNLOAD_RETRY_BASE_DELAY` | `30` | Initial wait in seconds before retrying a failed download; doubles per retry (min 1) |
 | `DOWNLOAD_RETRY_MAX_DELAY` | `300` | Maximum wait in seconds between download retries |
 | `DOWNLOAD_RETRY_COOLDOWN` | `5` | Global pause in seconds before other download tasks resume after a throttling/transient failure |
+| `PLAYLIST_GEO_TIMEOUT` | `15` | Seconds to wait for a choice when a geo-blocked playlist song offers alternatives before auto-picking the first result (min 5) |
 
 ### yt-dlp and audio
 
@@ -142,9 +143,13 @@ clamped to their allowed range).
   search result instead.
 - Downloaded files are integrity-checked cheaply (size, MP3 frame structure and
   end-of-file boundary) before use.
-- Transient download failures (HTTP 429, HTTP 403/5xx, timeouts, bot checks)
-  are retried with exponential backoff; other batch downloads continue after a
-  short global cooldown while the failed track waits to retry.
+- Downloads run sequentially one at a time. Transient failures (HTTP 429,
+  HTTP 403/5xx, timeouts, bot checks) retry in place with exponential backoff
+  before moving to the next track.
+- Playlist downloads use one updating cover embed formatted like a single-track
+  download card, with a progress bar at the top. Geo-blocked playlist songs
+  prompt for alternatives for `PLAYLIST_GEO_TIMEOUT` seconds and auto-select the
+  first result if the prompt times out.
 - Playback and pending downloads are not auto-resumed after a restart; the
   queue and player panel are restored. If the bot was connected to a voice
   channel before shutdown, it automatically reconnects to that voice channel on
