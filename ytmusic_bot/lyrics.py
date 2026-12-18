@@ -22,7 +22,7 @@ LYRICS_DIR = str(_LYRICS_DIR_PATH)
 LYRICS_LINES = env_int("LYRICS_LINES", 5, 1, 9)
 if LYRICS_LINES % 2 == 0:
     LYRICS_LINES -= 1
-LYRICS_UPDATE_INTERVAL = env_float("LYRICS_UPDATE_INTERVAL", 2.0, 0.5)
+LYRICS_UPDATE_INTERVAL = env_float("LYRICS_UPDATE_INTERVAL", 1.0, 0.5)
 LYRICS_TIMEOUT = env_int("LYRICS_TIMEOUT", 10, 1)
 LYRICS_REQUEST_INTERVAL = env_float("LYRICS_REQUEST_INTERVAL", 0.75, 0.25)
 LYRICS_REQUEST_RETRIES = 3
@@ -255,14 +255,21 @@ def render_window(lines, elapsed, song_duration=None, window_lines=None):
         start = max(0, min(start, max(0, len(lines) - size)))
         end = min(len(lines), start + size)
 
-    rendered = []
+    groups = []
     for j in range(start, end):
         line = lines[j]
         active = j == index
         romaji = to_romaji(line.text)
+        group = []
         if romaji:
-            rendered.append(_render_line(romaji, active))
-        rendered.append(_render_line(line.text, active))
+            group.append(_render_line(romaji, active))
+        group.append(_render_line(line.text, active))
+        groups.append(group)
+    rendered = []
+    for group_index, group in enumerate(groups):
+        if group_index > 0:
+            rendered.append("")
+        rendered.extend(group)
     return _clip_field("\n".join(rendered))
 
 

@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 
 import discord
 from discord import app_commands
@@ -393,6 +394,23 @@ async def removeall(interaction: discord.Interaction):
         f"Removed all {queue_count + pending} songs from the queue."
     )
 
+_REFRESH_PROGRESS_INTERVAL = 1.0
+
+
+def _refresh_progress_bar(done, total):
+    ratio = (done / total) if total else 1.0
+    ratio = max(0.0, min(1.0, ratio))
+    filled = round(ratio * 10)
+    return player.UNIT * filled + player.EMPTY * (10 - filled)
+
+
+def _refresh_progress_text(stats, total):
+    done = stats.get("completed", 0)
+    percentage = int((done / total) * 100) if total else 100
+    bar = _refresh_progress_bar(done, total)
+    return f"Refreshing lyrics… {done}/{total}\n{bar} {percentage}%"
+
+
 @bot.tree.command(name="refreshlyrics")
 async def refreshlyrics(interaction: discord.Interaction):
     songs_by_id = {}
@@ -403,51 +421,88 @@ async def refreshlyrics(interaction: discord.Interaction):
     if not songs_by_id:
         await interaction.response.send_message("The queue is empty.", ephemeral=True)
         return
+    total = len(songs_by_id)
     await interaction.response.defer(ephemeral=True)
+    stats = {
+        "completed": 0,
+        "ready": 0,
+        "instrumental": 0,
+        "unavailable": 0,
+        "failed": 0,
+    }
+    progress_message = await interaction.followup.send(
+        _refresh_progress_text(stats, total), ephemeral=True
+    )
+    state_lock = asyncio.Lock()
+    edit_lock = asyncio.Lock()
+    last_edit = 0.0
     semaphore = asyncio.Semaphore(3)
+    current_song = song_management.get_song()
+    current_id = current_song.get("song_id") if current_song else None
 
     async def refresh_one(song_id, song):
+        nonlocal last_edit
         async with semaphore:
-            return song_id, await lyrics.refresh_lyrics_async(song)
+            try:
+                result = await lyrics.refresh_lyrics_async(song)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[lyrics] refresh task failed: {exc!r}")
+                result = lyrics.unavailable_result(error=True)
+        if getattr(result, "error", False):
+            category = "failed"
+        elif result.status == "ready":
+            category = "ready"
+        elif result.status == "instrumental":
+            category = "instrumental"
+        else:
+            category = "unavailable"
+        update_text = None
+        async with state_lock:
+            stats["completed"] += 1
+            stats[category] += 1
+            now = time.monotonic()
+            if (stats["completed"] < total
+                    and now - last_edit >= _REFRESH_PROGRESS_INTERVAL):
+                last_edit = now
+                update_text = _refresh_progress_text(stats, total)
+        if update_text is not None:
+            async with edit_lock:
+                try:
+                    await progress_message.edit(content=update_text)
+                except (discord.NotFound, discord.HTTPException):
+                    pass
+        return song_id, result
 
     results = await asyncio.gather(
         *(refresh_one(song_id, song) for song_id, song in songs_by_id.items()),
         return_exceptions=True,
     )
-    ready = 0
-    instrumental = 0
-    unavailable = 0
-    failed = 0
-    current_song = song_management.get_song()
-    current_id = current_song.get("song_id") if current_song else None
     current_result = None
     for item in results:
         if isinstance(item, BaseException):
-            failed += 1
+            stats["failed"] += 1
+            stats["completed"] = min(total, stats["completed"] + 1)
             continue
         song_id, result = item
-        if getattr(result, "error", False):
-            failed += 1
-            continue
-        if result.status == "ready":
-            ready += 1
-        elif result.status == "instrumental":
-            instrumental += 1
-        else:
-            unavailable += 1
-        if song_id == current_id:
+        if song_id == current_id and not getattr(result, "error", False):
             current_result = result
     if current_result is not None and current_id:
         await player.apply_refreshed_lyrics(current_id, current_result)
-    summary = f"Refreshed lyrics for {len(songs_by_id)} song(s): {ready} synced"
-    if instrumental:
-        summary += f", {instrumental} instrumental"
-    if unavailable:
-        summary += f", {unavailable} unavailable"
-    if failed:
-        summary += f", {failed} failed"
+    summary = f"Refreshed lyrics for {total} song(s): {stats['ready']} synced"
+    if stats["instrumental"]:
+        summary += f", {stats['instrumental']} instrumental"
+    if stats["unavailable"]:
+        summary += f", {stats['unavailable']} unavailable"
+    if stats["failed"]:
+        summary += f", {stats['failed']} failed"
     summary += "."
-    await interaction.followup.send(summary, ephemeral=True)
+    final_text = f"{_refresh_progress_bar(total, total)} 100%\n{summary}"
+    try:
+        await progress_message.edit(content=final_text)
+    except (discord.NotFound, discord.HTTPException):
+        await interaction.followup.send(final_text, ephemeral=True)
 
 
 @bot.tree.command(name="reloadcommands")
