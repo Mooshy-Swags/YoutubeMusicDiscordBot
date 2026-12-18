@@ -40,7 +40,7 @@ data/
 ├── music_cache/          # downloaded MP3s
 ├── lyrics_cache/         # per-song LRCLIB lyrics JSON
 ├── playlist_cache.json   # queue, cursor and play counter
-├── player_state.json     # active channel, panel IDs, loop mode, queue page, lyrics toggle
+├── player_state.json     # active channels (text/voice), panel IDs, loop mode, queue page, lyrics toggle
 └── music_trash.json      # removed songs awaiting their retention period
 ```
 
@@ -134,7 +134,11 @@ clamped to their allowed range).
 
 - No browser cookies are used.
 - Some region-blocked search results fall back to a list of alternative uploads.
+  Geo-blocked songs in playlists/batches automatically queue the top alternative
+  search result instead.
 - Downloaded files are integrity-checked cheaply (size, MP3 frame structure and
   end-of-file boundary) before use.
 - Playback and pending downloads are not auto-resumed after a restart; the
-  queue and player panel are restored.
+  queue and player panel are restored. If the bot was connected to a voice
+  channel before shutdown, it automatically reconnects to that voice channel on
+  startup/resume.

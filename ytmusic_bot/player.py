@@ -30,6 +30,7 @@ download_lock = asyncio.Lock()
 
 PLAYER_STATE = str(_PLAYER_STATE_PATH)
 _saved_channel_id = None
+_saved_voice_channel_id = None
 _saved_panel_message_id = None
 _saved_queue_message_id = None
 
@@ -58,6 +59,7 @@ _lyrics_prefetch_semaphore = asyncio.Semaphore(2)
 def save_state():
     data = {
         "channel_id": _saved_channel_id,
+        "voice_channel_id": _saved_voice_channel_id,
         "panel_message_id": _saved_panel_message_id,
         "queue_message_id": _saved_queue_message_id,
         "queue_page": queue_page,
@@ -78,6 +80,7 @@ def save_state():
 
 def load_state():
     global _saved_channel_id, _saved_panel_message_id, _saved_queue_message_id
+    global _saved_voice_channel_id
     global queue_page, loop_mode, lyrics_enabled
     try:
         with open(PLAYER_STATE, "r") as f:
@@ -89,6 +92,9 @@ def load_state():
     channel_id = data.get("channel_id")
     if isinstance(channel_id, int):
         _saved_channel_id = channel_id
+    voice_channel_id = data.get("voice_channel_id")
+    if isinstance(voice_channel_id, int):
+        _saved_voice_channel_id = voice_channel_id
     panel_id = data.get("panel_message_id")
     if isinstance(panel_id, int):
         _saved_panel_message_id = panel_id
@@ -113,6 +119,53 @@ def set_channel(new_channel):
     if isinstance(channel_id, int):
         _saved_channel_id = channel_id
     save_state()
+
+
+def set_voice_channel(new_voice_channel):
+    global _saved_voice_channel_id
+    channel_id = getattr(new_voice_channel, "id", None)
+    if not isinstance(channel_id, int):
+        return
+    if channel_id == _saved_voice_channel_id:
+        return
+    _saved_voice_channel_id = channel_id
+    save_state()
+
+
+def voice_client_connected(vc):
+    if vc is None:
+        return False
+    is_connected = getattr(vc, "is_connected", None)
+    if callable(is_connected):
+        try:
+            return bool(is_connected())
+        except Exception:
+            return False
+    return True
+
+
+async def ensure_user_voice(interaction):
+    """Return a connected voice client, joining the user's channel if needed."""
+    guild = getattr(interaction, "guild", None)
+    vc = getattr(guild, "voice_client", None) if guild is not None else None
+    if voice_client_connected(vc):
+        set_voice_channel(getattr(vc, "channel", None))
+        return vc
+    user_voice = getattr(
+        getattr(interaction.user, "voice", None), "channel", None
+    )
+    if user_voice is None:
+        return None
+    if vc is not None:
+        disconnect = getattr(vc, "disconnect", None)
+        if callable(disconnect):
+            try:
+                await disconnect(force=True)
+            except Exception:
+                pass
+    vc = await user_voice.connect()
+    set_voice_channel(user_voice)
+    return vc
 
 
 def set_queue_page(page):
@@ -321,6 +374,10 @@ paused_total = 0.0
 paused_at = None
 progress_task = None
 _starting_playback = False
+_advancing = False
+_stop_pending = False
+_direct_transition = False
+_playback_generation = 0
 
 UNIT = env_str("PROGRESS_BAR_FILLED", "▰")
 EMPTY = env_str("PROGRESS_BAR_EMPTY", "▱")
@@ -512,18 +569,23 @@ async def on_download_progress():
     except Exception as e:
         print(f"[player] download progress error: {e!r}")
 
-async def start_playback(vc: discord.VoiceClient, offset=0.0, paused=False):
+async def start_playback(vc: discord.VoiceClient, offset=0.0, paused=False, *,
+                         internal=False):
     global _starting_playback
     if _starting_playback:
-        return
+        return False
+    if not internal and is_transitioning():
+        return False
     song = song_management.get_song()
     if song is None:
-        return
+        return False
+    set_voice_channel(getattr(vc, "channel", None))
     _starting_playback = True
     try:
         await _play(vc, song, offset=offset, paused=paused)
     finally:
         _starting_playback = False
+    return True
 
 async def refresh_panel(force=False):
     global panel_message, queue_message, queue_page, _force_repost, _panel_reposting
@@ -649,8 +711,57 @@ async def restore(bot):
         print(f"[player] could not restore queue panel: {e!r}")
 
 
+def _resolve_saved_voice_channel(bot):
+    channel_id = _saved_voice_channel_id
+    if channel_id is None:
+        return None
+    for guild in getattr(bot, "guilds", []):
+        try:
+            found = guild.get_channel(channel_id)
+        except Exception:
+            found = None
+        if found is not None:
+            return found
+    try:
+        return bot.get_channel(channel_id)
+    except Exception:
+        return None
+
+
+async def reconnect_voice(bot):
+    """Rejoin the saved voice channel after a restart or gateway resume."""
+    target = _resolve_saved_voice_channel(bot)
+    if target is None or not callable(getattr(target, "connect", None)):
+        return
+    guild = getattr(target, "guild", None)
+    vc = getattr(guild, "voice_client", None) if guild is not None else None
+    if voice_client_connected(vc):
+        if getattr(getattr(vc, "channel", None), "id", None) != getattr(target, "id", None):
+            move_to = getattr(vc, "move_to", None)
+            if callable(move_to):
+                try:
+                    await move_to(target)
+                except Exception as e:
+                    print(f"[player] could not move to saved voice channel: {e!r}")
+                    return
+        set_voice_channel(target)
+        return
+    if vc is not None:
+        disconnect = getattr(vc, "disconnect", None)
+        if callable(disconnect):
+            try:
+                await disconnect(force=True)
+            except Exception:
+                pass
+    try:
+        await target.connect()
+        set_voice_channel(target)
+    except Exception as e:
+        print(f"[player] could not rejoin voice channel: {e!r}")
+
+
 async def _play(vc, song, offset=0.0, paused=False):
-    global progress_task
+    global progress_task, _playback_generation
 
     song_id = song.get("song_id")
     path = music.get_path(song_id)
@@ -678,7 +789,14 @@ async def _play(vc, song, offset=0.0, paused=False):
     else:
         source = discord.FFmpegPCMAudio(path)
     _start_timer(offset)
-    vc.play(source, after=lambda e: asyncio.run_coroutine_threadsafe(_maybe_next(vc), vc.loop))
+    _playback_generation += 1
+    generation = _playback_generation
+    vc.play(
+        source,
+        after=lambda e, gen=generation: asyncio.run_coroutine_threadsafe(
+            _maybe_next(vc, gen), vc.loop
+        ),
+    )
     if paused:
         vc.pause()
         mark_pause()
@@ -709,14 +827,68 @@ def reset_seek():
     seek_paused = False
 
 
+def is_transitioning():
+    """True while a skip/seek/playback start is being processed."""
+    return (_advancing or _starting_playback or _stop_pending
+            or _direct_transition)
+
+
+def begin_seek(vc, *, next=False, previous=False, start=False, end=False,
+               target=None, position=None, paused=False):
+    """Reserve a stop-triggered transition, ignoring overlapping requests."""
+    global seek_previous, seek_next, seek_start, seek_end, seek_target
+    global seek_position, seek_paused, _stop_pending
+    if is_transitioning():
+        return False
+    reset_seek()
+    if next:
+        seek_next = True
+    elif previous:
+        seek_previous = True
+    elif start:
+        seek_start = True
+    elif end:
+        seek_end = True
+    elif target is not None:
+        seek_target = target
+    elif position is not None:
+        seek_position = position
+        seek_paused = paused
+    _stop_pending = True
+    try:
+        vc.stop()
+    except Exception:
+        _stop_pending = False
+        reset_seek()
+        raise
+    return True
+
+
+def begin_direct_transition():
+    """Reserve a skip/start transition that does not use vc.stop()."""
+    global _direct_transition, _playback_generation
+    if is_transitioning():
+        return False
+    _direct_transition = True
+    # Invalidate any stale completion callback from a track that just ended.
+    _playback_generation += 1
+    return True
+
+
+def end_direct_transition():
+    global _direct_transition
+    _direct_transition = False
+
+
 def request_relative_seek(vc, delta):
     """Restart the current track at its current position plus `delta` seconds."""
-    global seek_position, seek_paused
+    if is_transitioning():
+        return False
     if not (vc.is_playing() or vc.is_paused()):
-        return
+        return False
     song = song_management.get_song()
     if song is None:
-        return
+        return False
     target = _elapsed() + delta
     if target < 0:
         target = 0.0
@@ -724,20 +896,15 @@ def request_relative_seek(vc, delta):
         duration = float(song.get("song_duration") or 0.0)
     except (TypeError, ValueError):
         duration = 0.0
+    was_paused = vc.is_paused()
     if duration > 0 and target >= duration:
         # Skip past the end behaves like the track finishing naturally.
-        reset_seek()
-        if vc.is_paused():
+        if was_paused:
             vc.resume()
-        vc.stop()
-        return
-    was_paused = vc.is_paused()
-    reset_seek()
-    seek_position = target
-    seek_paused = was_paused
+        return begin_seek(vc)
     if was_paused:
         vc.resume()
-    vc.stop()
+    return begin_seek(vc, position=target, paused=was_paused)
 
 async def clear_download_panel():
     global download_message, download_text
@@ -746,61 +913,69 @@ async def clear_download_panel():
         download_message = None
         download_text = None
 
-async def _maybe_next(vc):
+async def _maybe_next(vc, generation=None):
     global seek_previous, seek_next, seek_start, seek_end, seek_target
+    global _advancing, _stop_pending
 
-    seek_start_now = seek_start
-    seek_end_now = seek_end
-    seek_target_now = seek_target
-    seek_previous_now = seek_previous
-    seek_next_now = seek_next
-    seek_position_now = seek_position
-    seek_paused_now = seek_paused
-    reset_seek()
-
-    if not song_management.songs_queue:
-        await remove_panel()
+    if generation is not None and generation != _playback_generation:
+        # Stale after-callback from a source that has already been replaced.
         return
+    if _advancing or _starting_playback or _direct_transition:
+        return
+    _advancing = True
+    _stop_pending = False
+    try:
+        seek_start_now = seek_start
+        seek_end_now = seek_end
+        seek_target_now = seek_target
+        seek_previous_now = seek_previous
+        seek_next_now = seek_next
+        seek_position_now = seek_position
+        seek_paused_now = seek_paused
+        reset_seek()
 
-    if seek_position_now is not None:
-        song = song_management.get_song()
-        if song is None:
+        if not song_management.songs_queue:
             await remove_panel()
             return
-        await start_playback(vc, offset=seek_position_now, paused=seek_paused_now)
-        return
 
-    if seek_start_now:
-        song = song_management.go_to_start()
-    elif seek_end_now:
-        song = song_management.go_to_end()
-    elif seek_target_now is not None:
-        song = song_management.go_to(seek_target_now)
-        if song is None:
-            # The target disappeared (e.g. removed between command and callback).
+        if seek_position_now is not None:
+            song = song_management.get_song()
+            if song is None:
+                await remove_panel()
+                return
+            await start_playback(
+                vc, offset=seek_position_now, paused=seek_paused_now, internal=True
+            )
+            return
+
+        if seek_start_now:
+            song = song_management.go_to_start()
+        elif seek_end_now:
             song = song_management.go_to_end()
-    elif seek_previous_now:
-        song = song_management.move_previous()
-    elif seek_next_now:
-        song = song_management.move_next()
-        if song is None and loop_mode != LOOP_NONE:
-            song = song_management.go_to_start()
-    elif loop_mode == LOOP_SINGLE:
-        song = song_management.get_song()
-    else:
-        song = song_management.move_next()
-        if song is None and loop_mode == LOOP_PLAYLIST:
-            song = song_management.go_to_start()
+        elif seek_target_now is not None:
+            song = song_management.go_to(seek_target_now)
+            if song is None:
+                # The target disappeared (e.g. removed between command and callback).
+                song = song_management.go_to_end()
+        elif seek_previous_now:
+            song = song_management.move_previous()
+        elif seek_next_now:
+            song = song_management.move_next()
+            if song is None and loop_mode != LOOP_NONE:
+                song = song_management.go_to_start()
+        elif loop_mode == LOOP_SINGLE:
+            song = song_management.get_song()
+        else:
+            song = song_management.move_next()
+            if song is None and loop_mode == LOOP_PLAYLIST:
+                song = song_management.go_to_start()
 
-    if song is not None:
-        await start_playback(vc)
-    else:
-        await remove_panel()
-        if channel is not None:
-            try:
-                await channel.send("No more songs in queue.")
-            except Exception as e:
-                print(f"[player] could not announce end of queue: {e!r}")
+        if song is not None:
+            await start_playback(vc, internal=True)
+        else:
+            await remove_panel()
+    finally:
+        _advancing = False
 
 def clip_text(value, limit):
     value = str(value)
@@ -999,7 +1174,39 @@ async def _announce(announcements, failures):
             print(f"[player] announcement failed: {e!r}")
     if single_geo:
         await _offer_alternatives(single_geo[0])
+    for song in playlist_geo:
+        await _queue_auto_replacement(song)
     schedule_panel_repost()
+
+
+async def _queue_auto_replacement(song):
+    """Automatically queue the top search alternative for a geo-blocked song."""
+    try:
+        alternatives = await song_management.find_alternatives(song)
+    except Exception as e:
+        print(f"[player] auto replacement search failed: {e!r}")
+        return
+    if not alternatives:
+        return
+    options = alternatives.get("options") or []
+    if not options:
+        return
+    option = options[0]
+    try:
+        result = await song_management.add_selection(option)
+    except Exception as e:
+        print(f"[player] auto replacement failed: {e!r}")
+        return
+    if result is None:
+        print(
+            "[player] auto replacement rejected for "
+            f"{song.get('song_name')!r}"
+        )
+    elif result.get("search"):
+        print(
+            "[player] auto replacement is also geo-blocked for "
+            f"{song.get('song_name')!r}"
+        )
 
 
 async def _offer_alternatives(song):

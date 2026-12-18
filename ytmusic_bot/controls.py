@@ -43,10 +43,11 @@ class ControlView(discord.ui.View):
             return
         if song_management.current_song == 0:
             return
-        player.seek_previous = True
+        if player.is_transitioning():
+            return
         if vc.is_paused():
             vc.resume()
-        vc.stop()
+        player.begin_seek(vc, previous=True)
 
     @discord.ui.button(emoji="⏪", custom_id="seek_back", style=discord.ButtonStyle.secondary)
     async def seek_back(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -65,11 +66,20 @@ class ControlView(discord.ui.View):
                 return
             await interaction.response.defer()
             vc = await interaction.user.voice.channel.connect()
-            if song_management.get_song() is None:
-                if song_management.go_to_start() is None:
-                    return
-            player.set_channel(interaction.channel)
-            await player.start_playback(vc)
+            player.set_voice_channel(interaction.user.voice.channel)
+            if not player.begin_direct_transition():
+                return
+            try:
+                if song_management.get_song() is None:
+                    if song_management.go_to_start() is None:
+                        return
+                player.set_channel(interaction.channel)
+                await player.start_playback(vc, internal=True)
+            finally:
+                player.end_direct_transition()
+            return
+        if player.is_transitioning():
+            await interaction.response.defer()
             return
         if vc.is_paused():
             vc.resume()
@@ -80,13 +90,27 @@ class ControlView(discord.ui.View):
             player.mark_pause()
             button.emoji = "▶"
         else:
-            if song_management.get_song() is None:
-                if song_management.go_to_start() is None:
+            if not player.voice_client_connected(vc):
+                try:
+                    vc = await player.ensure_user_voice(interaction)
+                except Exception:
+                    vc = None
+                if vc is None:
                     await interaction.response.defer()
                     return
-            await interaction.response.defer()
-            player.set_channel(interaction.channel)
-            await player.start_playback(vc)
+            if not player.begin_direct_transition():
+                await interaction.response.defer()
+                return
+            try:
+                if song_management.get_song() is None:
+                    if song_management.go_to_start() is None:
+                        await interaction.response.defer()
+                        return
+                await interaction.response.defer()
+                player.set_channel(interaction.channel)
+                await player.start_playback(vc, internal=True)
+            finally:
+                player.end_direct_transition()
             return
         await interaction.response.edit_message(view=self)
 
@@ -104,10 +128,11 @@ class ControlView(discord.ui.View):
         vc = interaction.guild.voice_client
         if vc is None or not (vc.is_playing() or vc.is_paused()):
             return
+        if player.is_transitioning():
+            return
         if vc.is_paused():
             vc.resume()
-        player.seek_next = True
-        vc.stop()
+        player.begin_seek(vc, next=True)
 
     @discord.ui.button(emoji="🔁", custom_id="loop", style=discord.ButtonStyle.secondary)
     async def loop(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -158,9 +183,7 @@ class SearchView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction):
         if self.user_id is not None and interaction.user.id != self.user_id:
-            await interaction.response.send_message(
-                "Only the person who ran /play can pick a result.", ephemeral=True
-            )
+            await interaction.response.defer()
             return False
         return True
 
@@ -186,12 +209,6 @@ class SearchView(discord.ui.View):
             try:
                 await interaction.edit_original_response(embed=failed, view=None)
             except (discord.NotFound, discord.HTTPException):
-                pass
-            try:
-                await interaction.followup.send(
-                    f"Couldn't download `{name}` — skipped.", ephemeral=True
-                )
-            except discord.HTTPException:
                 pass
             return
         if result.get("search"):
@@ -290,54 +307,47 @@ class QueueView(discord.ui.View):
         return callback
 
     async def _play_selected(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         value = self.select.values[0] if self.select.values else None
         try:
             index = int(value)
         except (TypeError, ValueError):
             index = -1
         if not (0 <= index < len(song_management.songs_queue)):
-            await interaction.response.send_message(
-                "That song is no longer in the queue.", ephemeral=True
-            )
             return
-
-        song = song_management.songs_queue[index]
-        name = player.clip_text(song.get("song_name") or "Unknown title", 80)
         vc = interaction.guild.voice_client
         user_channel = getattr(getattr(interaction.user, "voice", None), "channel", None)
-        if vc is None and user_channel is None:
-            await interaction.response.send_message(
-                "Join a voice channel first to play a song.", ephemeral=True
-            )
+        if not player.voice_client_connected(vc) and user_channel is None:
             return
-
-        await interaction.response.send_message(f"Playing **{name}**\u2026", ephemeral=True)
         try:
+            try:
+                vc = await player.ensure_user_voice(interaction)
+            except Exception as exc:
+                print(f"[player] could not join voice channel: {exc!r}")
+                return
             if vc is None:
-                vc = await user_channel.connect()
+                return
             if not (0 <= index < len(song_management.songs_queue)):
-                await interaction.edit_original_response(
-                    content="That song is no longer in the queue."
-                )
                 return
             player.set_channel(interaction.channel)
+            if player.is_transitioning():
+                return
             if vc.is_playing() or vc.is_paused():
                 if vc.is_paused():
                     vc.resume()
                 player.request_repost()
-                player.seek_target = index
-                vc.stop()
+                player.begin_seek(vc, target=index)
             else:
-                song_management.go_to(index)
-                player.request_repost()
-                await player.start_playback(vc)
+                if not player.begin_direct_transition():
+                    return
+                try:
+                    song_management.go_to(index)
+                    player.request_repost()
+                    await player.start_playback(vc, internal=True)
+                finally:
+                    player.end_direct_transition()
         except Exception as exc:
-            try:
-                await interaction.edit_original_response(
-                    content=f"Couldn't start playback: {exc}"
-                )
-            except (discord.NotFound, discord.HTTPException):
-                pass
+            print(f"[player] could not start selected song: {exc!r}")
 
 
 # Imported last so the player <-> controls cycle works regardless of which
