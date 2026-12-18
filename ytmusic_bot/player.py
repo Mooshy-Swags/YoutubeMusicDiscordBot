@@ -607,15 +607,16 @@ async def _render_download():
         text = f"**Downloading queue:** {remaining} song(s) still downloading"
         if text == download_text and download_message is not None:
             return
+        embed = discord.Embed(description=text, color=discord.Color.blurple())
         if download_message is None:
-            download_message = await channel.send(text)
+            download_message = await channel.send(embed=embed)
             schedule_panel_repost()
         else:
             try:
-                await download_message.edit(content=text)
+                await download_message.edit(embed=embed)
             except (discord.NotFound, discord.HTTPException):
                 download_message = None
-                download_message = await channel.send(text)
+                download_message = await channel.send(embed=embed)
         download_text = text
 
 async def on_download_progress():
@@ -833,7 +834,13 @@ async def _play(vc, song, offset=0.0, paused=False):
         if channel is not None:
             try:
                 label = clip_text(song.get("song_name") or "unknown", 60)
-                await channel.send(f"Couldn't prepare `{label}` — use /skip or /removeall.")
+                embed = discord.Embed(
+                    description=(
+                        f"Couldn't prepare `{label}` — use /skip or /removeall."
+                    ),
+                    color=discord.Color.red(),
+                )
+                await channel.send(embed=embed)
             except Exception as e:
                 print(f"[player] could not report playback failure: {e!r}")
             schedule_panel_repost()
@@ -1084,6 +1091,36 @@ def build_failure_embed(song, geo=False, code=None, reason=None):
     return embed
 
 
+def build_batch_summary_embed(announcements, failures):
+    """Embed summary used instead of sending many individual cards at once."""
+    embed = discord.Embed(
+        title="Batch download summary",
+        color=discord.Color.blurple(),
+    )
+    if announcements:
+        names = ", ".join(
+            clip_text(item[0].get("song_name") or "Unknown title", 60)
+            for item in announcements[:10]
+        )
+        if len(announcements) > 10:
+            names += f" (+{len(announcements) - 10} more)"
+        embed.description = f"Queued {len(announcements)} song(s)."
+        embed.add_field(name="Queued", value=clip_text(names, 1024), inline=False)
+    if failures:
+        lines = []
+        for song, _geo, _playlist, code, _reason in failures[:5]:
+            label = clip_text(song.get("song_name") or "Unknown title", 60)
+            lines.append(f"• {label} — {code}")
+        if len(failures) > 5:
+            lines.append(f"+{len(failures) - 5} more")
+        embed.add_field(
+            name=f"Failed ({len(failures)})",
+            value=clip_text("\n".join(lines), 1024),
+            inline=False,
+        )
+    return embed
+
+
 def build_download_embed(song, number):
     """Card shown once a song has finished downloading."""
     embed = discord.Embed(
@@ -1159,6 +1196,20 @@ def build_playlist_download_embed(batch):
         )
         embed.set_footer(text="Preparing playlist download…")
         cover = batch.get("cover")
+    failures = batch.get("failures") or []
+    if failures:
+        lines = []
+        for item in failures[:5]:
+            label = clip_text(item.get("song_name") or "Unknown title", 60)
+            code = item.get("code") or "DOWNLOAD_FAILED"
+            lines.append(f"• {label} — {code}")
+        if len(failures) > 5:
+            lines.append(f"+{len(failures) - 5} more")
+        embed.add_field(
+            name=f"Failed ({len(failures)})",
+            value=clip_text("\n".join(lines), 1024),
+            inline=False,
+        )
     if cover:
         embed.set_image(url=cover)
     return embed
@@ -1248,7 +1299,7 @@ def cancel_announcements():
 
 
 async def _announce(announcements, failures):
-    if not (announcements or failures):
+    if not (announcements or (failures or [])):
         return
     direct_announcements = [
         item for item in announcements
@@ -1258,37 +1309,24 @@ async def _announce(announcements, failures):
                     if geo and playlist]
     single_geo = [song for song, geo, playlist, _code, _reason in failures
                   if geo and not playlist]
-    geo_note = (
-        f"{len(playlist_geo)} song(s) were skipped due to geo restrictions."
-        if playlist_geo else None
-    )
-    count = len(direct_announcements) + len(failures)
+    direct_failures = [item for item in failures if not item[2]]
+    count = len(direct_announcements) + len(direct_failures)
     if count:
         if count > song_management.MAX_CACHE:
-            lines = []
-            if direct_announcements:
-                lines.append(f"Queued {len(direct_announcements)} song(s).")
-            if failures:
-                names = ", ".join(
-                    f"{clip_text(song.get('song_name') or 'Unknown title', 60)} ({code})"
-                    for song, _, _, code, _ in failures[:5]
-                )
-                if len(failures) > 5:
-                    names += f" (+{len(failures) - 5} more)"
-                lines.append(f"Couldn't download: {names}.")
-            if geo_note:
-                lines.append(geo_note)
+            embed = build_batch_summary_embed(
+                direct_announcements, direct_failures
+            )
             try:
-                await channel.send("\n".join(lines))
+                await channel.send(embed=embed)
             except Exception as e:
                 print(f"[player] announcement failed: {e!r}")
         else:
             embeds = [build_download_embed(item[0], _current_number(item[0], item[1]))
                       for item in direct_announcements]
-            for song, geo, _playlist, code, reason in failures:
+            for song, geo, _playlist, code, reason in direct_failures:
                 embeds.append(build_failure_embed(song, geo, code, reason))
             try:
-                await channel.send(content=geo_note, embeds=embeds)
+                await channel.send(embeds=embeds)
             except Exception as e:
                 print(f"[player] announcement failed: {e!r}")
     if single_geo:

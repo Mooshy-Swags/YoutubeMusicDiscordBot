@@ -514,11 +514,18 @@ async def _try_flush():
             if entry["song_id"] not in still_pending_ids:
                 _known_downloads.pop(entry["song_id"], None)
             if state.failed:
+                code = state.error_code or ("GEO_BLOCKED" if state.geo else "DOWNLOAD_FAILED")
+                if batch is not None:
+                    batch.setdefault("failures", []).append({
+                        "song_name": entry["song"].get("song_name") or "Unknown title",
+                        "code": code,
+                        "geo": bool(state.geo),
+                    })
                 failures.append((
                     entry["song"],
                     state.geo,
                     entry.get("from_playlist", False),
-                    state.error_code or ("GEO_BLOCKED" if state.geo else "DOWNLOAD_FAILED"),
+                    code,
                     state.error_reason,
                 ))
                 continue
@@ -605,6 +612,7 @@ async def playlist_batches():
                 "failed": failed,
                 "active": done < total,
                 "latest": latest_snapshot,
+                "failures": list(batch.get("failures") or []),
             })
         return result
 
@@ -623,6 +631,7 @@ async def add(query):
                     "total": len(entries),
                     "done": 0,
                     "failed": 0,
+                    "failures": [],
                 }
             for song_info, song_id, url in entries:
                 await _enqueue(

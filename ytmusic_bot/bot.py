@@ -41,9 +41,16 @@ async def _global_prefix_check(ctx):
 NOT_IN_VC = "The bot is currently not in a voice channel."
 
 
+def _notice_embed(message, color=None):
+    return discord.Embed(
+        description=str(message),
+        color=color or discord.Color.blurple(),
+    )
+
+
 async def _ack_silently(interaction: discord.Interaction):
     """Acknowledge a slash command without leaving a visible message."""
-    await interaction.response.send_message("​", ephemeral=True)
+    await interaction.response.send_message(embed=_notice_embed("​"), ephemeral=True)
     try:
         await interaction.delete_original_response()
     except (discord.NotFound, discord.HTTPException):
@@ -101,8 +108,8 @@ async def on_resumed():
 async def join(interaction: discord.Interaction, channel: discord.VoiceChannel = None):
     target = channel or getattr(interaction.user.voice, "channel", None)
     if target is None:
-        await interaction.response.send_message(
-            "You're not in a voice channel and none was specified.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "You're not in a voice channel and none was specified."), ephemeral=True
         )
         return
 
@@ -123,28 +130,30 @@ async def join(interaction: discord.Interaction, channel: discord.VoiceChannel =
 @discord.app_commands.describe(query="Queue/Play a Song or playlist URL or Youtube Song search")
 async def play(interaction: discord.Interaction, query: str):
     if not interaction.user.voice or not interaction.user.voice.channel:
-        await interaction.response.send_message("You are not in a voice channel. Please join one before queuing a song or playlist.", ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed("You are not in a voice channel. Please join one before queuing a song or playlist."), ephemeral=True)
         return
 
     player.set_channel(interaction.channel)
     player.last_user_id = interaction.user.id
-    await interaction.response.send_message(f"Currently looking for `{query}`...")
+    await interaction.response.send_message(embed=_notice_embed(
+        f"Currently looking for `{query}`..."), ephemeral=True
+    )
     msg = await interaction.original_response()
 
     voice_channel = interaction.user.voice.channel
     try:
         vc = await player.ensure_user_voice(interaction)
     except Exception as exc:
-        await msg.edit(content=f"Couldn't join the voice channel: {exc}")
+        await msg.edit(embed=_notice_embed(f"Couldn't join the voice channel: {exc}"))
         return
     if vc is None:
-        await msg.edit(content="You are not in a voice channel.")
+        await msg.edit(embed=_notice_embed("You are not in a voice channel."))
         return
     player.set_voice_channel(getattr(vc, "channel", None) or voice_channel)
     song_info = await song_management.add(query)
 
     if song_info is None:
-        await msg.edit(content=f"Couldn't find or access `{query}`.")
+        await msg.edit(embed=_notice_embed(f"Couldn't find or access `{query}`."))
         return
 
     if song_info.get("search"):
@@ -154,25 +163,41 @@ async def play(interaction: discord.Interaction, query: str):
         if song_info.get("geo"):
             embed.set_footer(text="That video is geo-blocked — pick another upload.")
         view = controls.SearchView(options, search_query, interaction.user.id)
-        await msg.edit(content=None, embed=embed, view=view)
-        view.message = msg
+        try:
+            message = await interaction.followup.send(embed=embed, view=view)
+        except Exception as exc:
+            await msg.edit(embed=_notice_embed(f"Couldn't show search results: {exc}"))
+            return
+        try:
+            await interaction.delete_original_response()
+        except (discord.NotFound, discord.HTTPException):
+            pass
+        view.message = message
         return
 
     if song_info.get("playlist"):
         playlist_name = song_info.get("playlist_name")
         count = song_info.get("count", 0)
         if count == 0:
-            await msg.edit(content="That playlist has no downloadable songs.")
+            await msg.edit(embed=_notice_embed("That playlist has no downloadable songs."))
             return
         embed = player.build_playlist_embed(
             playlist_name, count, song_info.get("playlist_cover")
         )
-        await msg.edit(content=None, embed=embed)
+        try:
+            await interaction.followup.send(embed=embed)
+        except Exception as exc:
+            await msg.edit(embed=_notice_embed(f"Couldn't show playlist: {exc}"))
+            return
+        try:
+            await interaction.delete_original_response()
+        except (discord.NotFound, discord.HTTPException):
+            pass
 
     else:
         name = song_info.get("song_name") or "Unknown title"
         artist = song_info.get("song_artist") or "Unknown artist"
-        await msg.edit(content=f"Found `{name}` by `{artist}`")
+        await msg.edit(embed=_notice_embed(f"Found `{name}` by `{artist}`"))
 
     if not (vc.is_playing() or vc.is_paused()):
         player.request_repost()
@@ -194,7 +219,7 @@ async def queue(interaction: discord.Interaction):
             message = "Finishing downloads…"
         else:
             message = "The queue is empty."
-        await interaction.response.send_message(message, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(message), ephemeral=True)
         return
 
     await _ack_silently(interaction)
@@ -206,7 +231,7 @@ async def queue(interaction: discord.Interaction):
 async def pause(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if vc is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if vc.is_playing():
         vc.pause()
@@ -215,15 +240,15 @@ async def pause(interaction: discord.Interaction):
         await _ack_silently(interaction)
         await player.refresh_panel()
     else:
-        await interaction.response.send_message(
-            "Already paused or nothing playing.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "Already paused or nothing playing."), ephemeral=True
         )
 
 @bot.tree.command(name="resume")
 async def resume(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if vc is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if vc.is_paused():
         vc.resume()
@@ -232,31 +257,31 @@ async def resume(interaction: discord.Interaction):
         await _ack_silently(interaction)
         await player.refresh_panel()
     else:
-        await interaction.response.send_message(
-            "Nothing was paused. No music in queue.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "Nothing was paused. No music in queue."), ephemeral=True
         )
 
 @bot.tree.command(name="skip")
 async def skip(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if vc is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if player.is_transitioning():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     if not (vc.is_playing() or vc.is_paused()):
         if not player.begin_direct_transition():
-            await interaction.response.send_message(
-                "A track change is already in progress.", ephemeral=True
+            await interaction.response.send_message(embed=_notice_embed(
+                "A track change is already in progress."), ephemeral=True
             )
             return
         try:
             song = song_management.move_next()
             if song is None:
-                await interaction.response.send_message("Nothing to skip.", ephemeral=True)
+                await interaction.response.send_message(embed=_notice_embed("Nothing to skip."), ephemeral=True)
                 return
             player.set_channel(interaction.channel)
             await _ack_silently(interaction)
@@ -268,8 +293,8 @@ async def skip(interaction: discord.Interaction):
     if vc.is_paused():
         vc.resume()
     if not player.begin_seek(vc, next=True):
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     player.request_repost()
@@ -279,23 +304,23 @@ async def skip(interaction: discord.Interaction):
 async def top(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if vc is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if player.is_transitioning():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     if not (vc.is_playing() or vc.is_paused()):
         if not player.begin_direct_transition():
-            await interaction.response.send_message(
-                "A track change is already in progress.", ephemeral=True
+            await interaction.response.send_message(embed=_notice_embed(
+                "A track change is already in progress."), ephemeral=True
             )
             return
         try:
             song = song_management.go_to_start()
             if song is None:
-                await interaction.response.send_message("The queue is empty.", ephemeral=True)
+                await interaction.response.send_message(embed=_notice_embed("The queue is empty."), ephemeral=True)
                 return
             player.set_channel(interaction.channel)
             await _ack_silently(interaction)
@@ -307,8 +332,8 @@ async def top(interaction: discord.Interaction):
     if vc.is_paused():
         vc.resume()
     if not player.begin_seek(vc, start=True):
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     player.request_repost()
@@ -318,23 +343,23 @@ async def top(interaction: discord.Interaction):
 async def bottom(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if vc is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if player.is_transitioning():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     if not (vc.is_playing() or vc.is_paused()):
         if not player.begin_direct_transition():
-            await interaction.response.send_message(
-                "A track change is already in progress.", ephemeral=True
+            await interaction.response.send_message(embed=_notice_embed(
+                "A track change is already in progress."), ephemeral=True
             )
             return
         try:
             song = song_management.go_to_end()
             if song is None:
-                await interaction.response.send_message("The queue is empty.", ephemeral=True)
+                await interaction.response.send_message(embed=_notice_embed("The queue is empty."), ephemeral=True)
                 return
             player.set_channel(interaction.channel)
             await _ack_silently(interaction)
@@ -346,8 +371,8 @@ async def bottom(interaction: discord.Interaction):
     if vc.is_paused():
         vc.resume()
     if not player.begin_seek(vc, end=True):
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     player.request_repost()
@@ -364,14 +389,14 @@ async def toggleloop(interaction: discord.Interaction):
 @discord.app_commands.describe(number="Song number to play, as shown in /queue")
 async def skipto(interaction: discord.Interaction, number: int):
     if player.is_transitioning():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     target = number - 1 - song_management.songs_played
     if not (0 <= target < len(song_management.songs_queue)):
-        await interaction.response.send_message(
-            f"No song number {number} in the queue (has {len(song_management.songs_queue)} song(s)).",
+        await interaction.response.send_message(embed=_notice_embed(
+            f"No song number {number} in the queue (has {len(song_management.songs_queue)} song(s))."),
             ephemeral=True,
         )
         return
@@ -380,8 +405,8 @@ async def skipto(interaction: discord.Interaction, number: int):
         if vc.is_paused():
             vc.resume()
         if not player.begin_seek(vc, target=target):
-            await interaction.response.send_message(
-                "A track change is already in progress.", ephemeral=True
+            await interaction.response.send_message(embed=_notice_embed(
+                "A track change is already in progress."), ephemeral=True
             )
             return
         player.request_repost()
@@ -389,11 +414,11 @@ async def skipto(interaction: discord.Interaction, number: int):
         return
     user_channel = getattr(getattr(interaction.user, "voice", None), "channel", None)
     if not player.voice_client_connected(vc) and user_channel is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if not player.begin_direct_transition():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     try:
@@ -419,14 +444,14 @@ async def skipto(interaction: discord.Interaction, number: int):
 )
 async def removesong(interaction: discord.Interaction, number: int = None, last: int = None):
     if player.is_transitioning():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     if number is None:
         if last is not None:
-            await interaction.response.send_message(
-                "Provide a starting song number to remove a range.", ephemeral=True
+            await interaction.response.send_message(embed=_notice_embed(
+                "Provide a starting song number to remove a range."), ephemeral=True
             )
             return
         start_index = song_management.current_song
@@ -436,8 +461,8 @@ async def removesong(interaction: discord.Interaction, number: int = None, last:
         end_index = start_index if last is None else last - 1 - song_management.songs_played
 
     if end_index < start_index:
-        await interaction.response.send_message(
-            "The ending song number must be greater than or equal to the starting song number.",
+        await interaction.response.send_message(embed=_notice_embed(
+            "The ending song number must be greater than or equal to the starting song number."),
             ephemeral=True,
         )
         return
@@ -446,10 +471,10 @@ async def removesong(interaction: discord.Interaction, number: int = None, last:
     removed = song_management.remove_songs(start_index, end_index)
     if not removed:
         if number is None:
-            await interaction.response.send_message("There are no songs to remove.", ephemeral=True)
+            await interaction.response.send_message(embed=_notice_embed("There are no songs to remove."), ephemeral=True)
         else:
-            await interaction.response.send_message(
-                f"No song number {number} in the queue (has {len(song_management.songs_queue)} song(s)).",
+            await interaction.response.send_message(embed=_notice_embed(
+                f"No song number {number} in the queue (has {len(song_management.songs_queue)} song(s))."),
                 ephemeral=True,
             )
         return
@@ -472,15 +497,15 @@ async def removesong(interaction: discord.Interaction, number: int = None, last:
 @bot.tree.command(name="removeall")
 async def removeall(interaction: discord.Interaction):
     if not player.begin_direct_transition():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     try:
         queue_count = len(song_management.songs_queue)
         pending = song_management.pending_count()
         if queue_count == 0 and pending == 0:
-            await interaction.response.send_message("The queue is already empty.", ephemeral=True)
+            await interaction.response.send_message(embed=_notice_embed("The queue is already empty."), ephemeral=True)
             return
         await _ack_silently(interaction)
         song_management.clear_queue()
@@ -519,7 +544,7 @@ async def refreshlyrics(interaction: discord.Interaction):
         if song_id and song_id not in songs_by_id:
             songs_by_id[song_id] = dict(song)
     if not songs_by_id:
-        await interaction.response.send_message("The queue is empty.", ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed("The queue is empty."), ephemeral=True)
         return
     total = len(songs_by_id)
     await interaction.response.defer(ephemeral=True)
@@ -530,8 +555,8 @@ async def refreshlyrics(interaction: discord.Interaction):
         "unavailable": 0,
         "failed": 0,
     }
-    progress_message = await interaction.followup.send(
-        _refresh_progress_text(stats, total), ephemeral=True
+    progress_message = await interaction.followup.send(embed=_notice_embed(
+        _refresh_progress_text(stats, total)), ephemeral=True
     )
     state_lock = asyncio.Lock()
     edit_lock = asyncio.Lock()
@@ -570,7 +595,7 @@ async def refreshlyrics(interaction: discord.Interaction):
         if update_text is not None:
             async with edit_lock:
                 try:
-                    await progress_message.edit(content=update_text)
+                    await progress_message.edit(embed=_notice_embed(update_text))
                 except (discord.NotFound, discord.HTTPException):
                     pass
         return song_id, result
@@ -600,16 +625,16 @@ async def refreshlyrics(interaction: discord.Interaction):
     summary += "."
     final_text = f"{_refresh_progress_bar(total, total)} 100%\n{summary}"
     try:
-        await progress_message.edit(content=final_text)
+        await progress_message.edit(embed=_notice_embed(final_text, color=discord.Color.green()))
     except (discord.NotFound, discord.HTTPException):
-        await interaction.followup.send(final_text, ephemeral=True)
+        await interaction.followup.send(embed=_notice_embed(final_text, color=discord.Color.green()), ephemeral=True)
 
 
 @bot.tree.command(name="reloadcommands")
 async def reloadcommands(interaction: discord.Interaction):
     app = await bot.application_info()
     if interaction.user.id != app.owner.id:
-        await interaction.response.send_message("Only the bot owner can use this.", ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed("Only the bot owner can use this."), ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
     app_id = bot.application_id
@@ -618,31 +643,31 @@ async def reloadcommands(interaction: discord.Interaction):
         await bot.http.bulk_upsert_guild_commands(app_id, guild.id, payload=[])
         bot.tree.copy_global_to(guild=guild)
         await bot.tree.sync(guild=guild)
-    await interaction.followup.send("All commands wiped and re-synced.", ephemeral=True)
+    await interaction.followup.send(embed=_notice_embed("All commands wiped and re-synced."), ephemeral=True)
     player.schedule_panel_repost()
 
 @bot.tree.command(name="previous")
 async def previous(interaction: discord.Interaction):
     vc = interaction.guild.voice_client
     if vc is None:
-        await interaction.response.send_message(NOT_IN_VC, ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed(NOT_IN_VC), ephemeral=True)
         return
     if player.is_transitioning():
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     if not (vc.is_playing() or vc.is_paused()):
         if not player.begin_direct_transition():
-            await interaction.response.send_message(
-                "A track change is already in progress.", ephemeral=True
+            await interaction.response.send_message(embed=_notice_embed(
+                "A track change is already in progress."), ephemeral=True
             )
             return
         try:
             song = song_management.move_previous()
             if song is None:
-                await interaction.response.send_message(
-                    "No previous song to go back to.", ephemeral=True
+                await interaction.response.send_message(embed=_notice_embed(
+                    "No previous song to go back to."), ephemeral=True
                 )
                 return
             player.set_channel(interaction.channel)
@@ -653,13 +678,13 @@ async def previous(interaction: discord.Interaction):
             player.end_direct_transition()
         return
     if song_management.current_song == 0:
-        await interaction.response.send_message("No previous song to go back to.", ephemeral=True)
+        await interaction.response.send_message(embed=_notice_embed("No previous song to go back to."), ephemeral=True)
         return
     if vc.is_paused():
         vc.resume()
     if not player.begin_seek(vc, previous=True):
-        await interaction.response.send_message(
-            "A track change is already in progress.", ephemeral=True
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
         )
         return
     player.request_repost()

@@ -147,9 +147,12 @@ clamped to their allowed range).
   HTTP 403/5xx, timeouts, bot checks) retry in place with exponential backoff
   before moving to the next track.
 - Playlist downloads use one updating cover embed formatted like a single-track
-  download card, with a progress bar at the top. Geo-blocked playlist songs
-  prompt for alternatives for `PLAYLIST_GEO_TIMEOUT` seconds and auto-select the
-  first result if the prompt times out.
+  download card, with a progress bar at the top and a `Failed` field summarizing
+  failed tracks. Geo-blocked playlist songs prompt for alternatives for
+  `PLAYLIST_GEO_TIMEOUT` seconds and auto-select the first result if the prompt
+  times out.
+- Bot chat messages, command responses, and error notices are all embeds; large
+  non-playlist download batches use an embed summary instead of plain text.
 - Playback and pending downloads are not auto-resumed after a restart; the
   queue and player panel are restored. If the bot was connected to a voice
   channel before shutdown, it automatically reconnects to that voice channel on
