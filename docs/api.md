@@ -8,16 +8,16 @@ shares the queue, player and download state with the Discord commands.
 
 | Variable | Default | Description |
 |---|---|---|
-| `API_HOST` | `127.0.0.1` | Interface to bind. Keep loopback behind `tailscale serve`, or use the host's Tailscale IP. |
+| `API_HOST` | `auto` | Interface to bind. `auto` binds the host's Tailscale IPv4 (if detected) plus `127.0.0.1`; can be set to an explicit IP, `127.0.0.1` (behind `tailscale serve`), or `0.0.0.0`. |
 | `API_PORT` | `8765` | TCP port. |
 | `API_MASTER_PASSWORD` | — | Shared master password; the app exchanges it for a signed session token. |
 | `API_MASTER_USER_ID` | — | Optional Discord user ID used as the requester for master-password sessions. Without it those songs have no requester. |
 | `API_SESSION_DAYS` | `30` | Lifetime of a master-password session token. Changing the password invalidates all existing sessions. |
 | `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs (alternative or addition to the master password). |
+| `API_CLIENT_DIR` | `client/dist` | Built client files to serve. |
 
 If neither `API_MASTER_PASSWORD` nor `API_TOKENS` is set, the API does not
 start.
-| `API_CLIENT_DIR` | `client/dist` | Built client files to serve. |
 
 Each token maps to a Discord user ID, which is used as the requester for
 songs queued from the app (so requester pings and attribution still work).

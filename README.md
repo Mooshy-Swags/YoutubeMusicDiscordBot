@@ -86,16 +86,18 @@ cd ..
 # API_MASTER_USER_ID=123456789012345678   # optional, for requester attribution
 # ...or per-user tokens (discord_user_id:token), or both:
 # API_TOKENS=123456789012345678:long-random-token
-# API_HOST=127.0.0.1
+# API_HOST=auto            # Tailscale IP + 127.0.0.1 (or explicit IP / 0.0.0.0)
 # API_PORT=8765
 
 # 3. Start the bot as usual
 python main.py
 ```
 
-Open `http://127.0.0.1:8765` (or the machine's Tailscale address) and sign in
-with the master password or a personal access token. For phones/desktop PWA installs, serve it over HTTPS on the
-tailnet:
+By default (`API_HOST=auto`) the API listens on both the host's Tailscale IPv4
+and `127.0.0.1`, so any device on the tailnet can open
+`http://<tailscale-ip>:8765` directly and sign in with the master password or
+a personal access token. For phones/desktop PWA installs over HTTPS, you can
+also front it with:
 
 ```bash
 tailscale serve --bg https / http://127.0.0.1:8765
@@ -133,7 +135,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 |---|---|---|
 | `DISCORD_TOKEN` | — | Discord bot token (required) |
 | `BOT_DATA_DIR` | `data` | Runtime data directory; absolute or relative to the repository root |
-| `API_HOST` | `127.0.0.1` | Local app API bind address |
+| `API_HOST` | `auto` | Local app API bind address; `auto` binds the Tailscale IPv4 (if detected) plus `127.0.0.1`, or set an explicit IP / `0.0.0.0` |
 | `API_PORT` | `8765` | Local app API port |
 | `API_MASTER_PASSWORD` | — | Shared password for app login; set this or `API_TOKENS` to enable the API |
 | `API_MASTER_USER_ID` | — | Optional Discord user ID used as requester for master-password sessions |

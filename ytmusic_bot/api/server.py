@@ -1,8 +1,12 @@
 """aiohttp server exposing the bot's queue and controls to the local app."""
 
 import asyncio
+import ipaddress
 import json
 import mimetypes
+import shutil
+import socket
+import subprocess
 import time
 from pathlib import Path
 
@@ -14,8 +18,74 @@ from . import actions, auth, events
 from .actions import ActionError
 from .state import build_state, principal_display, state_for_user
 
-API_HOST = env_str("API_HOST", "127.0.0.1")
+API_HOST = env_str("API_HOST", "auto")
 API_PORT = env_int("API_PORT", 8765, 1, 65535)
+
+_TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def _is_tailscale_ip(value):
+    try:
+        return ipaddress.IPv4Address(value.strip()) in _TAILSCALE_NET
+    except ValueError:
+        return False
+
+
+def detect_tailscale_ipv4():
+    """Best-effort lookup of this host's Tailscale IPv4 address."""
+    if shutil.which("tailscale"):
+        try:
+            result = subprocess.run(
+                ["tailscale", "ip", "-4"],
+                capture_output=True, text=True, timeout=2,
+            )
+            for line in result.stdout.splitlines():
+                if _is_tailscale_ip(line):
+                    return line.strip()
+        except Exception:
+            pass
+    if shutil.which("ip"):
+        try:
+            result = subprocess.run(
+                ["ip", "-4", "-o", "addr", "show", "dev", "tailscale0"],
+                capture_output=True, text=True, timeout=2,
+            )
+            for token in result.stdout.split():
+                if "/" in token:
+                    address = token.split("/", 1)[0]
+                    if _is_tailscale_ip(address):
+                        return address
+        except Exception:
+            pass
+    try:
+        import fcntl
+        import struct
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            packed = struct.pack("256s", b"tailscale0")
+            response = fcntl.ioctl(sock.fileno(), 0x8915, packed)  # SIOCGIFADDR
+            address = socket.inet_ntoa(response[20:24])
+            if _is_tailscale_ip(address):
+                return address
+        finally:
+            sock.close()
+    except Exception:
+        pass
+    return None
+
+
+def resolve_bind_hosts():
+    """Return (hosts, tailscale_ip). 'auto' listens on tailnet + loopback."""
+    configured = env_str("API_HOST", "auto")
+    if configured.lower() not in ("auto", "tailscale"):
+        return [configured], None
+    tailscale_ip = detect_tailscale_ipv4()
+    hosts = []
+    if tailscale_ip:
+        hosts.append(tailscale_ip)
+    hosts.append("127.0.0.1")
+    return hosts, tailscale_ip
 
 _client_setting = env_str("API_CLIENT_DIR", "client/dist")
 CLIENT_DIR = Path(_client_setting).expanduser()
@@ -371,7 +441,7 @@ def create_app(bot, tokens, master):
     return app
 
 
-_runtime = {"runner": None, "hub": None}
+_runtime = {"runner": None, "hub": None, "sites": []}
 
 
 async def start(bot):
@@ -386,20 +456,37 @@ async def start(bot):
     app = create_app(bot, tokens, master)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, API_HOST, API_PORT)
-    try:
-        await site.start()
-    except OSError as exc:
-        print(f"[api] could not listen on {API_HOST}:{API_PORT}: {exc}")
-        await runner.cleanup()
-        return False
+    hosts, tailscale_ip = resolve_bind_hosts()
+    sites = []
+    for host in hosts:
+        site = web.TCPSite(runner, host, API_PORT)
+        try:
+            await site.start()
+        except OSError as exc:
+            print(f"[api] could not listen on {host}:{API_PORT}: {exc}")
+            for started in sites:
+                try:
+                    await started.stop()
+                except Exception:
+                    pass
+            await runner.cleanup()
+            return False
+        sites.append(site)
     hub = app["hub"]
     hub.task = asyncio.create_task(hub.run())
     _runtime["runner"] = runner
     _runtime["hub"] = hub
+    _runtime["sites"] = sites
     prompts.set_change_hook(events.notify_state)
     events.set_notifiers(hub.notify, hub.send_notice)
-    print(f"[api] listening on http://{API_HOST}:{API_PORT}")
+    print("[api] listening on " + ", ".join(
+        f"http://{host}:{API_PORT}" for host in hosts
+    ))
+    if env_str("API_HOST", "auto").lower() in ("auto", "tailscale") and not tailscale_ip:
+        print(
+            "[api] no Tailscale IPv4 detected; bound to loopback only. "
+            "Start Tailscale or set API_HOST=<tailscale-ip> (or 0.0.0.0)."
+        )
     return True
 
 
@@ -418,6 +505,11 @@ async def stop():
             except Exception:
                 pass
         hub.clients.clear()
+    for site in _runtime.get("sites") or []:
+        try:
+            await site.stop()
+        except Exception:
+            pass
     runner = _runtime.get("runner")
     if runner is not None:
         try:
@@ -426,5 +518,6 @@ async def stop():
             pass
     _runtime["runner"] = None
     _runtime["hub"] = None
+    _runtime["sites"] = []
     prompts.set_change_hook(None)
     events.set_notifiers()
