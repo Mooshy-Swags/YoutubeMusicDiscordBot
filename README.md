@@ -7,6 +7,7 @@ audio in a voice channel, with a persistent queue and player panel.
 
 - Python 3.10+
 - FFmpeg (`ffmpeg` and `ffprobe` on `PATH`)
+- libopus (system library; e.g. `sudo apt install libopus0` / `sudo dnf install opus` / `sudo pacman -S opus`)
 - A Discord bot token
 
 ## Setup

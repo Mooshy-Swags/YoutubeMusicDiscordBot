@@ -8,6 +8,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 from . import api, song_management, player, controls, lyrics
+from .voice_check import check_voice_environment
 from .config import env_str
 
 load_dotenv()
@@ -733,6 +734,7 @@ bot.close = _close_with_api
 
 
 def run():
+    check_voice_environment()
     try:
         bot.run(TOKEN)
     finally:
