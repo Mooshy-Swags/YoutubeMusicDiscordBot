@@ -81,8 +81,16 @@ class MprisMedia {
   }
 
   updateState(state) {
-    this.state = state || null;
-    this.receivedAt = Date.now();
+    const next = state || null;
+    const previous = this.state;
+    const resetClock =
+      !previous ||
+      !next ||
+      previous.status !== next.status ||
+      previous.song_id !== next.song_id ||
+      previous.elapsed !== next.elapsed;
+    this.state = next;
+    if (resetClock) this.receivedAt = Date.now();
     const player = this.player;
     if (!player) return;
 

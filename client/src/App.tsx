@@ -130,9 +130,11 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
             level?: string;
           };
           if (message.type === 'state' && message.state) {
-            receivedAtRef.current = performance.now();
             const incoming = message.state;
             const partial = Boolean(message.partial);
+            if (!partial || incoming.current) {
+              receivedAtRef.current = performance.now();
+            }
             setState((previous) =>
               !previous || !partial
                 ? (incoming as State)
