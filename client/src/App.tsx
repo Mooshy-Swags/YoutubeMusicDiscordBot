@@ -247,6 +247,25 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
 
   useEffect(() => {
     const desktop = window.desktopMedia;
+    if (!desktop) return;
+    return () => {
+      desktop.sendState({
+        status: 'idle',
+        inCall: false,
+        elapsed: 0,
+        duration: null,
+        song_id: null,
+        title: null,
+        artist: null,
+        album: null,
+        cover: null,
+        loop_mode: 0,
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    const desktop = window.desktopMedia;
     if (!desktop || !state) return;
     const current = state.current;
     const song = current.song;

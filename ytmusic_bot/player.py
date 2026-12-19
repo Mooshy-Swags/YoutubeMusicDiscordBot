@@ -404,6 +404,7 @@ _starting_playback = False
 _advancing = False
 _stop_pending = False
 _stop_generation = None
+_stop_token = 0
 _direct_transition = False
 _playback_generation = 0
 
@@ -522,8 +523,11 @@ def _panel_update_delay(progress_interval):
 
 async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
     global _last_panel_signature
-    while panel_message is not None or _panel_reposting:
-        if panel_message is None:
+    while channel is not None:
+        if panel_message is None and not _panel_reposting:
+            if song_management.get_song() is None:
+                break
+            # The panel refresh may still be in flight; wait for it.
             await asyncio.sleep(min(_panel_update_delay(interval), 0.25))
             continue
         async with refresh_lock:
@@ -969,7 +973,7 @@ def begin_seek(vc, *, next=False, previous=False, start=False, end=False,
                target=None, position=None, paused=False):
     """Reserve a stop-triggered transition, ignoring overlapping requests."""
     global seek_previous, seek_next, seek_start, seek_end, seek_target
-    global seek_position, seek_paused, _stop_pending, _stop_generation
+    global seek_position, seek_paused, _stop_pending, _stop_generation, _stop_token
     if is_transitioning():
         return False
     reset_seek()
@@ -988,6 +992,8 @@ def begin_seek(vc, *, next=False, previous=False, start=False, end=False,
         seek_paused = paused
     _stop_pending = True
     _stop_generation = _playback_generation
+    _stop_token += 1
+    token = _stop_token
     try:
         vc.stop()
     except Exception:
@@ -999,7 +1005,11 @@ def begin_seek(vc, *, next=False, previous=False, start=False, end=False,
     async def _watchdog():
         await asyncio.sleep(TRANSITION_WATCHDOG)
         global _stop_pending, _stop_generation
-        if _stop_pending and _stop_generation == _playback_generation:
+        if (
+            _stop_pending
+            and _stop_token == token
+            and _stop_generation == _playback_generation
+        ):
             if not (_advancing or _starting_playback or _direct_transition):
                 print("[player] clearing stuck track transition", flush=True)
                 _stop_pending = False

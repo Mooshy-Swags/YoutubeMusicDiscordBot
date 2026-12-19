@@ -192,4 +192,3 @@ def snapshot(song, enabled=False):
         "offset": APP_LYRICS_OFFSET,
         "lines": _render_lines(_result, song_id),
     }
-

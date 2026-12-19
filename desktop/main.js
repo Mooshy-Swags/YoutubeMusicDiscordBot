@@ -226,7 +226,7 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (isQuitting) app.quit();
+    if (isQuitting || !tray) app.quit();
   });
   app.on('before-quit', () => {
     isQuitting = true;

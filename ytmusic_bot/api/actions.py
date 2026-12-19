@@ -63,14 +63,27 @@ def _search_prompt(requester_id, query, options, geo=False):
     return prompt
 
 
+_panel_tasks = set()
+
+
 async def _refresh_panel_in_place():
-    """Update the Discord panel/queue messages via edits, never a repost."""
+    """Update the Discord panel/queue messages via edits, never a repost.
+
+    Runs in the background so slow Discord API calls can't delay app requests
+    or state broadcasts.
+    """
     if player.channel is None:
         return
-    try:
-        await player.refresh_panel(in_place=True)
-    except Exception as exc:
-        print(f"[api] panel refresh failed: {exc!r}")
+
+    async def _run():
+        try:
+            await player.refresh_panel(in_place=True)
+        except Exception as exc:
+            print(f"[api] panel refresh failed: {exc!r}")
+
+    task = asyncio.create_task(_run())
+    _panel_tasks.add(task)
+    task.add_done_callback(_panel_tasks.discard)
 
 
 async def _resolve_search_prompt(prompt, requester_id):
