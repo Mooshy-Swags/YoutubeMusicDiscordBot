@@ -6,23 +6,19 @@ so turning it on or off never changes what the bot shows in Discord.
 """
 
 import asyncio
-import json
-import os
 import re
 
 from .. import lyrics as lyrics_lib
 from .. import song_management
 from ..config import env_float
-from ..paths import DATA_DIR
 from . import events
-
-STATE_PATH = os.path.join(str(DATA_DIR), "api_state.json")
 
 # The app uses its own lyric offset (default 0); LYRICS_OFFSET stays the
 # Discord bot's setting.
 APP_LYRICS_OFFSET = env_float("APP_LYRICS_OFFSET", 0.0)
 
-enabled = False
+# Lyrics visibility is per client session (device/browser), not per account.
+_session_enabled = {}
 _song_id = None
 _result = None
 _loading = False
@@ -31,28 +27,12 @@ _generation = 0
 _display_cache = {"key": None, "lines": []}
 
 
-def load():
-    global enabled
-    try:
-        with open(STATE_PATH, "r") as handle:
-            data = json.load(handle)
-    except Exception:
-        return
-    if isinstance(data, dict) and isinstance(data.get("lyrics_enabled"), bool):
-        enabled = data["lyrics_enabled"]
+def is_enabled(client_id):
+    return bool(_session_enabled.get(client_id, False))
 
 
-def save():
-    tmp = STATE_PATH + ".tmp"
-    try:
-        with open(tmp, "w") as handle:
-            json.dump({"lyrics_enabled": enabled}, handle, indent=2)
-        os.replace(tmp, STATE_PATH)
-    except Exception:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+def _any_enabled():
+    return any(_session_enabled.values())
 
 
 def _cancel_task():
@@ -80,7 +60,7 @@ async def _fetch(song, song_id, generation):
     except Exception as exc:
         print(f"[api/lyrics] fetch failed: {exc!r}")
         result = lyrics_lib.unavailable_result(error=True)
-    if generation != _generation or _song_id != song_id or not enabled:
+    if generation != _generation or _song_id != song_id or not _any_enabled():
         return
     _result = result
     _loading = False
@@ -94,7 +74,7 @@ def prepare(song):
     if _song_id == song_id and (_result is not None or _loading or _task is not None):
         return
     _reset_for_song(song_id)
-    if not enabled or not song_id:
+    if not _any_enabled() or not song_id:
         return
     cached = lyrics_lib.load_lyrics(song_id)
     if cached is not None:
@@ -105,21 +85,20 @@ def prepare(song):
     _task = asyncio.create_task(_fetch(song, song_id, generation))
 
 
-async def set_enabled(value):
-    global enabled
-    enabled = bool(value)
-    save()
+def set_enabled(client_id, value):
+    """Set the lyrics visibility preference for one client session."""
+    _session_enabled[client_id] = bool(value)
     song = song_management.get_song()
-    if enabled:
+    if _any_enabled():
         if song is not None:
             prepare(song)
     else:
-        # Stop any in-flight lookup and drop the cached display state.
+        # Nobody has lyrics open: stop any in-flight lookup and drop state.
         _reset_for_song(None)
         _display_cache["key"] = None
         _display_cache["lines"] = []
     events.notify_state()
-    return enabled
+    return _session_enabled[client_id]
 
 
 _TOKEN_RE = re.compile(r"\S+\s*")
@@ -181,8 +160,8 @@ def _render_lines(result, song_id):
     return _display_cache["lines"]
 
 
-def snapshot(song):
-    """Lyrics payload for the API state snapshot (no Discord side effects)."""
+def snapshot(song, enabled=False):
+    """Lyrics payload for one client session (no Discord side effects)."""
     if not enabled:
         return {"enabled": False, "status": "off", "lines": []}
     if not isinstance(song, dict) or not song.get("song_id"):
@@ -206,5 +185,3 @@ def snapshot(song):
         "lines": _render_lines(_result, song_id),
     }
 
-
-load()

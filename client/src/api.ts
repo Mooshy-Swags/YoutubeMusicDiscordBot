@@ -3,9 +3,18 @@ import type { State } from './types';
 export interface ClientConfig {
   serverUrl: string;
   token: string;
+  sessionId: string;
 }
 
 const STORAGE_KEY = 'ytm.remote.config';
+const LYRICS_PREF_KEY = 'ytm.remote.lyricsEnabled';
+
+export function newSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 export function defaultServerUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -21,9 +30,30 @@ export function loadConfig(): ClientConfig | null {
       return null;
     }
     if (!data.serverUrl || !data.token) return null;
-    return { serverUrl: data.serverUrl, token: data.token };
+    let sessionId = data.sessionId;
+    if (typeof sessionId !== 'string' || !sessionId) {
+      sessionId = newSessionId();
+      saveConfig({ serverUrl: data.serverUrl, token: data.token, sessionId });
+    }
+    return { serverUrl: data.serverUrl, token: data.token, sessionId };
   } catch {
     return null;
+  }
+}
+
+export function loadLyricsPref(): boolean {
+  try {
+    return localStorage.getItem(LYRICS_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveLyricsPref(enabled: boolean) {
+  try {
+    localStorage.setItem(LYRICS_PREF_KEY, enabled ? '1' : '0');
+  } catch {
+    // Storage may be unavailable; the session still works.
   }
 }
 
@@ -59,10 +89,12 @@ function normalizeBase(url: string): string {
 export class ApiClient {
   readonly baseUrl: string;
   readonly token: string;
+  readonly sessionId: string;
 
   constructor(config: ClientConfig) {
     this.baseUrl = normalizeBase(config.serverUrl);
     this.token = config.token;
+    this.sessionId = config.sessionId || newSessionId();
   }
 
   async request<T>(
@@ -71,6 +103,7 @@ export class ApiClient {
   ): Promise<T> {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
+      'X-Client-Session': this.sessionId,
     };
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -103,12 +136,15 @@ export class ApiClient {
     return data as T;
   }
 
-  wsUrl(): string {
+  wsUrl(lyricsEnabled = false): string {
     const base = this.baseUrl || window.location.origin;
     const url = new URL(base);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.pathname = '/api/ws';
-    url.search = `?token=${encodeURIComponent(this.token)}`;
+    url.search =
+      `?token=${encodeURIComponent(this.token)}` +
+      `&client=${encodeURIComponent(this.sessionId)}` +
+      `&lyrics=${lyricsEnabled ? '1' : '0'}`;
     return url.toString();
   }
 }

@@ -145,8 +145,8 @@ async def build_state(bot):
             "total": len(queue),
         },
         "loop_mode": player.loop_mode,
-        "lyrics_enabled": bool(lyrics_service.enabled),
-        "lyrics": lyrics_service.snapshot(song),
+        "lyrics_enabled": False,
+        "lyrics": {"enabled": False, "status": "off", "lines": []},
         "downloads": {
             "pending": pending if pending is not None else 0,
             "batches": [_download_batch(batch) for batch in batches],
@@ -180,4 +180,15 @@ def state_for_user(state, bot, principal):
         "display_name": principal_display(bot, principal),
         "kind": principal.get("kind"),
     }
+    return state
+
+
+def state_for_client(state, bot, principal, client_id):
+    """Personalize user identity and per-session lyrics state."""
+    state = dict(state_for_user(state, bot, principal))
+    enabled = lyrics_service.is_enabled(client_id)
+    state["lyrics_enabled"] = enabled
+    state["lyrics"] = lyrics_service.snapshot(
+        song_management.get_song(), enabled
+    )
     return state

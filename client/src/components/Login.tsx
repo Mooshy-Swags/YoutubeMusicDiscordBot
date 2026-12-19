@@ -5,6 +5,7 @@ import {
   ApiError,
   defaultServerUrl,
   loginWithPassword,
+  newSessionId,
   saveConfig,
   type ClientConfig,
 } from '../api';
@@ -42,12 +43,13 @@ export function Login({ notice, onConnect }: Props) {
     setBusy(true);
     setError(null);
     const serverUrl = normalizeServer(serverInput);
+    const sessionId = newSessionId();
 
     // Try the master password first; it returns a signed session token.
     let loginStatus: number | null = null;
     try {
       const session = await loginWithPassword(serverUrl, trimmedToken);
-      const config = { serverUrl, token: session.token };
+      const config: ClientConfig = { serverUrl, token: session.token, sessionId };
       saveConfig(config);
       onConnect(config);
       return;
@@ -68,9 +70,9 @@ export function Login({ notice, onConnect }: Props) {
 
     // Otherwise treat the input as a personal access token from API_TOKENS.
     try {
-      const client = new ApiClient({ serverUrl, token: trimmedToken });
+      const client = new ApiClient({ serverUrl, token: trimmedToken, sessionId });
       await client.request('/api/me');
-      const config = { serverUrl, token: trimmedToken };
+      const config: ClientConfig = { serverUrl, token: trimmedToken, sessionId };
       saveConfig(config);
       onConnect(config);
     } catch (err) {

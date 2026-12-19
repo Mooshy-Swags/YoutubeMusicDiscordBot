@@ -112,8 +112,10 @@ tailscale serve --bg https / http://127.0.0.1:8765
 
 If neither `API_MASTER_PASSWORD` nor `API_TOKENS` is set, the API stays disabled
 and the bot behaves exactly as before. Requests are rejected when the bot is not in a voice channel; join a
-call from Discord with `/join` first. The app's lyrics setting is stored in
-`data/api_state.json` and never changes the Discord panel's lyrics toggle.
+call from Discord with `/join` first. The app's lyrics setting is per device /
+browser session (stored in that browser's local storage and tracked per client
+session by the API), so toggling lyrics on your phone doesn't affect your
+computer, and it never changes the Discord panel's lyrics toggle.
 
 ### Client features
 

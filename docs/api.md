@@ -29,6 +29,11 @@ Every `/api/*` route except `/api/health` and `/api/login` requires a token:
 - REST: `Authorization: Bearer <token>`
 - WebSocket: `/api/ws?token=<token>`
 
+Clients may also send an `X-Client-Session` header (or `client=<id>` on the
+WebSocket) to identify their own device/browser session. That session id scopes
+the per-session lyrics toggle; without it, requests use a default session for
+the authenticated user.
+
 There are two ways to get a token:
 
 - **Master password**: `POST /api/login` with `{ "password": "..." }` returns
@@ -64,7 +69,7 @@ missing, `/` returns a short plain-text message with the build command.
 | POST | `/api/bottom` | — | Jump to last queue song |
 | POST | `/api/seek` | `{delta}` or `{position}` | Relative or absolute seek in seconds |
 | POST | `/api/loop` | `{}` or `{mode: 0\|1\|2}` | Cycle or set loop mode (off / playlist / single) |
-| POST | `/api/lyrics` | `{}` or `{enabled: bool}` | Toggle the app's own lyrics feed |
+| POST | `/api/lyrics` | `{}` or `{enabled: bool}` | Toggle the lyrics feed for the caller's client session (`X-Client-Session`) |
 | POST | `/api/queue/play` | `{number}` | Play the queue song with that displayed number |
 | POST | `/api/queue/remove` | `{number?, last?}` | Remove one song, a range, or the current song |
 | POST | `/api/queue/move` | `{number, to_number}` | Reorder a queued song (app-only action) |
@@ -77,11 +82,15 @@ Errors are JSON `{ "error": "message" }` with an appropriate status code
 
 ## WebSocket state stream
 
-`GET /api/ws?token=…` sends `{"type": "state", "state": {...}}` on connect and
-whenever the snapshot changes while playback is active, plus
+`GET /api/ws?token=…&client=<session>&lyrics=0|1` sends
+`{"type": "state", "state": {...}}` on connect and whenever the snapshot
+changes while playback is active, plus
 `{"type": "notice", "message": "...", "level": "info|error"}` for async
-notifications. Clients may send `"ping"` (answered with `{"type":"pong"}`) or
-`"refresh"` (forces a state push).
+notifications. Each connection gets its own `lyrics`/`lyrics_enabled` state
+based on its client session; the optional `lyrics` query parameter restores the
+client's saved preference when it connects (and after a server restart).
+Clients may send `"ping"` (answered with `{"type":"pong"}`) or `"refresh"`
+(forces a state push).
 
 Key state fields:
 
@@ -97,9 +106,11 @@ Key state fields:
 - `downloads`: pending count and active playlist batches
 - `prompts`: pending search / geo-block choice prompts with options and expiry
 
-The app's lyrics state is separate from the Discord panel's `📜` toggle; turning
-lyrics on or off in the app never affects the bot's Discord panel, and the app
-preference is stored in `data/api_state.json`.
+The app's lyrics state is separate from the Discord panel's `📜` toggle, and the
+toggle is per client session (device/browser), not per account: enabling lyrics
+on one device does not show lyrics on another, and it never affects the bot's
+Discord panel. Preferences are kept in each browser's local storage and
+restored to the server via the WebSocket query on connect.
 
 ## Voice behaviour
 

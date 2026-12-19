@@ -325,12 +325,12 @@ async def set_loop(mode=None):
     return {"loop_mode": state}
 
 
-async def set_lyrics(enabled=None):
-    """Toggle the app's own lyrics view; never touches the Discord toggle."""
+async def set_lyrics(enabled=None, client_id="default"):
+    """Toggle one app session's lyrics view; never touches Discord."""
     if enabled is None:
-        enabled = not lyrics_service.enabled
-    await lyrics_service.set_enabled(bool(enabled))
-    return {"lyrics_enabled": bool(lyrics_service.enabled)}
+        enabled = not lyrics_service.is_enabled(client_id)
+    lyrics_service.set_enabled(client_id, bool(enabled))
+    return {"lyrics_enabled": lyrics_service.is_enabled(client_id)}
 
 
 async def queue_play(bot, number):

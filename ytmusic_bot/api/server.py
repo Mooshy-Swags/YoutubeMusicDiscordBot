@@ -14,9 +14,9 @@ from aiohttp import web
 
 from .. import paths, prompts
 from ..config import env_int, env_str
-from . import actions, auth, events
+from . import actions, auth, events, lyrics_service
 from .actions import ActionError
-from .state import build_state, principal_display, state_for_user
+from .state import build_state, principal_display, state_for_client
 
 API_HOST = env_str("API_HOST", "auto")
 API_PORT = env_int("API_PORT", 8765, 1, 65535)
@@ -220,11 +220,14 @@ class Hub:
         except Exception as exc:
             print(f"[api] state build failed: {exc!r}")
             return
-        payload = json.dumps({"type": "state", "state": state})
-        if not force and payload == self._last_payload:
-            return
-        self._last_payload = payload
-        for ws in list(self.clients):
+        for ws, info in list(self.clients.items()):
+            personalized = state_for_client(
+                state, self.bot, info["principal"], info["client_id"]
+            )
+            payload = json.dumps({"type": "state", "state": personalized})
+            if not force and payload == info["last_payload"]:
+                continue
+            info["last_payload"] = payload
             self._spawn_send(ws, payload)
 
     async def run(self):
@@ -256,6 +259,18 @@ async def auth_middleware(request, handler):
     return await handler(request)
 
 
+def _client_session_id(request):
+    value = (
+        request.headers.get("X-Client-Session")
+        or request.query.get("client")
+        or ""
+    ).strip()
+    if value and len(value) <= 128:
+        return value
+    principal = request.get("user") or {}
+    return f"principal-{principal.get('kind')}-{principal.get('user_id')}"
+
+
 def _json(data, status=200):
     return web.json_response(data, status=status, headers=NO_STORE)
 
@@ -271,7 +286,9 @@ def _action_routes():
         return actions.set_loop(body.get("mode"))
 
     def lyrics(request, bot, body):
-        return actions.set_lyrics(body.get("enabled"))
+        return actions.set_lyrics(
+            body.get("enabled"), client_id=_client_session_id(request)
+        )
 
     def queue_play(request, bot, body):
         return actions.queue_play(bot, body.get("number"))
@@ -380,22 +397,35 @@ async def handle_me(request):
 async def handle_state(request):
     bot = request.app["bot"]
     state = await build_state(bot)
-    return _json(state_for_user(state, bot, request["user"]))
+    return _json(state_for_client(
+        state, bot, request["user"], _client_session_id(request)
+    ))
 
 
 async def handle_ws(request):
     bot = request.app["bot"]
     hub = request.app["hub"]
     principal = request["user"]
+    client_id = _client_session_id(request)
+    lyrics_param = (request.query.get("lyrics") or "").strip().lower()
+    if lyrics_param in ("1", "true", "on"):
+        lyrics_service.set_enabled(client_id, True)
+    elif lyrics_param in ("0", "false", "off"):
+        lyrics_service.set_enabled(client_id, False)
+    info = {
+        "principal": principal,
+        "client_id": client_id,
+        "last_payload": None,
+    }
     ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
     await ws.prepare(request)
-    hub.clients[ws] = principal
+    hub.clients[ws] = info
     try:
         state = await build_state(bot)
-        await ws.send_str(json.dumps({
-            "type": "state",
-            "state": state_for_user(state, bot, principal),
-        }))
+        personalized = state_for_client(state, bot, principal, client_id)
+        payload = json.dumps({"type": "state", "state": personalized})
+        info["last_payload"] = payload
+        await ws.send_str(payload)
         async for message in ws:
             if message.type == web.WSMsgType.TEXT:
                 if message.data == "ping":

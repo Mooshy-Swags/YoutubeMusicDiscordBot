@@ -6,6 +6,8 @@ import {
   api,
   clearConfig,
   loadConfig,
+  loadLyricsPref,
+  saveLyricsPref,
   type ClientConfig,
 } from './api';
 import type { Notice, State } from './types';
@@ -98,7 +100,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
       if (disposed) return;
       setWsStatus(attempts === 0 ? 'connecting' : 'reconnecting');
       try {
-        socket = new WebSocket(client.wsUrl());
+        socket = new WebSocket(client.wsUrl(loadLyricsPref()));
       } catch {
         setWsStatus('offline');
         return;
@@ -118,6 +120,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
           if (message.type === 'state' && message.state) {
             receivedAtRef.current = performance.now();
             setState(message.state);
+            saveLyricsPref(Boolean(message.state.lyrics?.enabled));
           } else if (message.type === 'notice' && message.message) {
             addToast(
               message.message,
@@ -247,6 +250,14 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
     );
   }
 
+  const setLyricsVisibility = useCallback(
+    async (enabled: boolean) => {
+      const ok = await run((apiClient) => api.setLyrics(apiClient, enabled));
+      if (ok) saveLyricsPref(enabled);
+    },
+    [run],
+  );
+
   const playerActions: PlayerActions = {
     toggle: () => void run((apiClient) => api.toggle(apiClient)),
     previous: () => void run((apiClient) => api.previous(apiClient)),
@@ -261,7 +272,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
       void run((apiClient) =>
         api.setLoop(apiClient, ((state.loop_mode + 1) % 3) as 0 | 1 | 2),
       ),
-    toggleLyrics: () => void run((apiClient) => api.setLyrics(apiClient)),
+    toggleLyrics: () => void setLyricsVisibility(!state.lyrics.enabled),
   };
 
   const activePrompt = state.prompts[0];
@@ -330,9 +341,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
                     api.seek(apiClient, { position }),
                   )
                 }
-                onEnable={() =>
-                  void run((apiClient) => api.setLyrics(apiClient, true))
-                }
+                onEnable={() => void setLyricsVisibility(true)}
               />
             </div>
           )}
