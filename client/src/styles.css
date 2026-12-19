@@ -2103,8 +2103,9 @@ code {
   .lyrics-card {
     position: sticky;
     top: calc(var(--topbar-h) + var(--safe-top) + 18px);
-    height: calc(100dvh - var(--topbar-h) - var(--safe-top) - 40px);
-    min-height: 340px;
+    /* Fit within the content padding so the page never gets an outer scrollbar. */
+    height: calc(100dvh - var(--topbar-h) - var(--safe-top) - 72px);
+    min-height: 280px;
     max-height: 780px;
   }
 }
