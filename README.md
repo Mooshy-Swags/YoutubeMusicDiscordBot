@@ -67,8 +67,7 @@ into the data directory automatically on startup.
 - `/resyncmetadata` — admin-only: refresh title/artist/cover/duration metadata for all queued songs without re-downloading audio
 - `/join`, `/reloadcommands` (admin-only)
 
-Admin-only commands: `/resyncmetadata`, `/refreshlyrics`, `/removeall` and
-`/reloadcommands`. They require Discord's Administrator permission or guild
+Admin-only commands: `/resyncmetadata`, `/refreshlyrics` and `/reloadcommands`. They require Discord's Administrator permission or guild
 ownership on the server, the bot owner, or an entry in `ADMIN_USER_IDS`.
 
 ## Local app (web / PWA)

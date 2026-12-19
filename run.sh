@@ -71,8 +71,12 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
       echo "[run] building web client"
       (
         cd client
-        if [ ! -d node_modules ]; then
+        NPM_STAMP="node_modules/.install-stamp"
+        if [ ! -d node_modules ] || [ ! -f "$NPM_STAMP" ] \
+            || [ package.json -nt "$NPM_STAMP" ] \
+            || [ package-lock.json -nt "$NPM_STAMP" ]; then
           npm install --no-audit --no-fund
+          touch "$NPM_STAMP"
         fi
         npm run build
       )

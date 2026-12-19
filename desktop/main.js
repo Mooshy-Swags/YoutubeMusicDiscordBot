@@ -165,7 +165,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: false,
     },
   });
@@ -173,6 +173,11 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('app://bundle/')) {
+      event.preventDefault();
+    }
   });
   mainWindow.loadURL('app://bundle/index.html');
   mainWindow.once('ready-to-show', () => {
@@ -213,6 +218,9 @@ if (!gotLock) {
       },
     });
     media.init();
+    ipcMain.on('get-default-server-url', (event) => {
+      event.returnValue = process.env.DISCORD_MUSIC_SERVER || '';
+    });
     ipcMain.on('media-state', (_event, state) => {
       latestState = state || null;
       if (media) media.updateState(state);

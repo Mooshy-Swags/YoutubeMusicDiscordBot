@@ -135,6 +135,7 @@ class Hub:
         self.task = None
         self._wake = asyncio.Event()
         self._send_tasks = set()
+        self._base_cache = {}
 
     def notify(self):
         self._wake.set()
@@ -174,6 +175,19 @@ class Hub:
                 except Exception:
                     pass
 
+    def _base_serialized(self, base_state):
+        """Serialize each top-level key once per broadcast, caching unchanged values."""
+        keys = {}
+        for key, value in base_state.items():
+            cached = self._base_cache.get(key)
+            if cached is not None and cached[0] == value:
+                keys[key] = cached[1]
+            else:
+                serialized = _state_key_json(value)
+                self._base_cache[key] = (value, serialized)
+                keys[key] = serialized
+        return keys
+
     async def broadcast_state(self, force=False):
         if not self.clients:
             return
@@ -182,25 +196,32 @@ class Hub:
         except Exception as exc:
             print(f"[api] state build failed: {exc!r}")
             return
+        base_keys = self._base_serialized(base_state)
         song = song_management.get_song()
-        lyrics_payloads = {False: lyrics_service.snapshot(song, False)}
+        lyrics_off = base_state["lyrics"]
+        lyrics_on = None
+        lyrics_on_json = None
         for ws, info in list(self.clients.items()):
             if ws not in self.clients:
                 continue
             enabled = lyrics_service.is_enabled(info["client_id"])
-            if enabled and True not in lyrics_payloads:
-                lyrics_payloads[True] = lyrics_service.snapshot(song, True)
+            if enabled and lyrics_on is None:
+                lyrics_on = lyrics_service.snapshot(song, True)
+                lyrics_on_json = _state_key_json(lyrics_on)
+            lyrics_payload = lyrics_on if enabled else lyrics_off
             personalized = state_for_client(
                 base_state,
                 self.bot,
                 info["principal"],
                 info["client_id"],
-                lyrics_payload=lyrics_payloads[enabled],
+                lyrics_payload=lyrics_payload,
             )
-            new_keys = {
-                key: _state_key_json(value)
-                for key, value in personalized.items()
-            }
+            new_keys = dict(base_keys)
+            new_keys["user"] = _state_key_json(personalized["user"])
+            new_keys["lyrics_enabled"] = _state_key_json(
+                personalized["lyrics_enabled"]
+            )
+            new_keys["lyrics"] = lyrics_on_json if enabled else base_keys["lyrics"]
             last_keys = info.get("state_keys")
             if force or last_keys is None:
                 payload_state = personalized

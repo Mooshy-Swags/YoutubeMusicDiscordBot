@@ -7,6 +7,7 @@ so turning it on or off never changes what the bot shows in Discord.
 
 import asyncio
 import re
+import time
 
 from .. import lyrics as lyrics_lib
 from .. import song_management
@@ -19,6 +20,8 @@ APP_LYRICS_OFFSET = env_float("APP_LYRICS_OFFSET", 0.0)
 
 # Lyrics visibility is per client session (device/browser), not per account.
 _session_enabled = {}
+_session_last_seen = {}
+_SESSION_TTL = 24 * 60 * 60
 _song_id = None
 _result = None
 _loading = False
@@ -27,7 +30,24 @@ _generation = 0
 _display_cache = {"key": None, "lines": []}
 
 
+def _touch_session(client_id):
+    _session_last_seen[client_id] = time.monotonic()
+
+
+def _prune_sessions():
+    now = time.monotonic()
+    stale = [
+        client_id for client_id, seen in _session_last_seen.items()
+        if now - seen > _SESSION_TTL
+    ]
+    for client_id in stale:
+        _session_last_seen.pop(client_id, None)
+        _session_enabled.pop(client_id, None)
+
+
 def is_enabled(client_id):
+    if client_id in _session_enabled:
+        _touch_session(client_id)
     return bool(_session_enabled.get(client_id, False))
 
 
@@ -87,7 +107,9 @@ def prepare(song):
 
 def set_enabled(client_id, value):
     """Set the lyrics visibility preference for one client session."""
+    _prune_sessions()
     _session_enabled[client_id] = bool(value)
+    _touch_session(client_id)
     song = song_management.get_song()
     if _any_enabled():
         if song is not None:

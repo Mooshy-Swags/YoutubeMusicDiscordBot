@@ -103,7 +103,7 @@ export class ApiClient {
 
   async request<T>(
     path: string,
-    options: { method?: string; body?: unknown } = {},
+    options: { method?: string; body?: unknown; timeoutMs?: number } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
@@ -112,6 +112,11 @@ export class ApiClient {
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
+    const controller =
+      options.timeoutMs !== undefined ? new AbortController() : null;
+    const timer = controller
+      ? window.setTimeout(() => controller.abort(), options.timeoutMs)
+      : 0;
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
@@ -120,9 +125,12 @@ export class ApiClient {
         body:
           options.body !== undefined ? JSON.stringify(options.body) : undefined,
         cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
       });
     } catch {
       throw new ApiError('Could not reach the server.', 0);
+    } finally {
+      if (timer) window.clearTimeout(timer);
     }
     let data: unknown = null;
     try {
@@ -194,7 +202,9 @@ export async function loginWithPassword(
 
 export const api = {
   me: (client: ApiClient) =>
-    client.request<{ user_id: number; display_name: string | null }>('/api/me'),
+    client.request<{ user_id: number; display_name: string | null }>('/api/me', {
+      timeoutMs: 4000,
+    }),
   state: (client: ApiClient) => client.request<State>('/api/state'),
   play: (client: ApiClient, query: string) =>
     client.request<{ status: string }>('/api/play', {

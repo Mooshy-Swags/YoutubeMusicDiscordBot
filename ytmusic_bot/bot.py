@@ -81,8 +81,9 @@ async def _is_admin(interaction: discord.Interaction) -> bool:
     if _owner_id is None:
         try:
             _owner_id = (await bot.application_info()).owner.id
-        except Exception:
-            _owner_id = 0
+        except Exception as exc:
+            print(f"[admin] could not fetch application info: {exc!r}")
+            return False
     return user.id == _owner_id
 
 
@@ -552,8 +553,6 @@ async def removesong(interaction: discord.Interaction, number: int = None, last:
 
 @bot.tree.command(name="removeall")
 async def removeall(interaction: discord.Interaction):
-    if not await _require_admin(interaction):
-        return
     if not player.begin_direct_transition():
         await interaction.response.send_message(embed=_notice_embed(
             "A track change is already in progress."), ephemeral=True
