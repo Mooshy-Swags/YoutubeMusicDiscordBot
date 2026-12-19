@@ -127,16 +127,24 @@ def _render_lines(result, song_id):
             start = line.time
             tokens = _split_tokens(line.text)
             visible_length = max(1, len(line.text.strip()))
-            # Estimate how long a line takes to sing. LRCLIB timestamps are
-            # per line, so word timings are spread proportionally across the
-            # gap to the next line (capped to avoid stretching over breaks).
-            estimated = max(1.0, visible_length * 0.16)
-            if index + 1 < len(lines):
-                gap = max(0.2, lines[index + 1].time - start)
-                duration = min(gap, estimated)
+            # Find the next line with a distinct timestamp. Lines sharing a
+            # timestamp (duets/translations) should not collapse to a flash.
+            next_time = None
+            for later in lines[index + 1:]:
+                if later.time > start + 0.05:
+                    next_time = later.time
+                    break
+            if next_time is not None:
+                gap = max(0.1, next_time - start)
+                # Use the full gap when it looks like the line's singing time;
+                # cap long instrumental breaks to a natural singing rate.
+                if gap / visible_length <= 0.45:
+                    duration = gap
+                else:
+                    duration = max(1.0, min(gap, visible_length * 0.22))
             else:
-                duration = estimated
-            duration = max(duration, 0.4)
+                duration = max(1.0, visible_length * 0.22)
+            duration = max(duration, 0.25)
             weights = [max(1, len(token.strip())) for token in tokens]
             total_weight = sum(weights) or 1
             cursor = start

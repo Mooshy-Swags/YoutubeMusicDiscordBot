@@ -37,29 +37,70 @@ export function Lyrics({ state, elapsed, onSeek, onEnable }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef(new Map<number, HTMLButtonElement>());
   const lastActiveRef = useRef(-2);
+  const scrollBehaviorRef = useRef<ScrollBehavior>('auto');
+  const resumeTimerRef = useRef<number | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const canSeek = state.voice !== null && state.status !== 'idle';
 
+  const clearResumeTimer = () => {
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+  };
+
+  const scrollToLine = (index: number, behavior: ScrollBehavior) => {
+    const container = containerRef.current;
+    const el = lineRefs.current.get(index);
+    if (!container || !el) return;
+    const containerRect = container.getBoundingClientRect();
+    const lineRect = el.getBoundingClientRect();
+    const target =
+      container.scrollTop +
+      (lineRect.top + lineRect.height / 2) -
+      (containerRect.top + containerRect.height / 2);
+    container.scrollTo({ top: Math.max(0, target), behavior });
+  };
+
+  const pauseAutoScroll = () => {
+    setAutoScroll(false);
+    clearResumeTimer();
+    resumeTimerRef.current = window.setTimeout(() => {
+      resumeTimerRef.current = null;
+      lastActiveRef.current = -2;
+      scrollBehaviorRef.current = 'smooth';
+      setAutoScroll(true);
+    }, 3500);
+  };
+
   const linesKey = `${state.current.song?.song_id ?? ''}:${lyrics.status}:${lyrics.lines.length}`;
   useEffect(() => {
+    clearResumeTimer();
     lastActiveRef.current = -2;
+    scrollBehaviorRef.current = 'auto';
     setAutoScroll(true);
+    return clearResumeTimer;
   }, [linesKey]);
 
   useEffect(() => {
     if (!autoScroll) return;
     if (activeIndex === lastActiveRef.current) return;
     lastActiveRef.current = activeIndex;
-    const el = lineRefs.current.get(activeIndex);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (activeIndex >= 0) {
+      const behavior = scrollBehaviorRef.current;
+      scrollBehaviorRef.current = 'smooth';
+      scrollToLine(activeIndex, behavior);
     }
-  }, [activeIndex, autoScroll, lyrics.lines]);
+  }, [activeIndex, autoScroll, lyrics.lines, linesKey]);
+
+  useEffect(() => clearResumeTimer, []);
 
   const jumpToCurrent = () => {
+    clearResumeTimer();
+    lastActiveRef.current = -2;
+    scrollBehaviorRef.current = 'smooth';
     setAutoScroll(true);
-    const el = lineRefs.current.get(activeIndex);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (activeIndex >= 0) scrollToLine(activeIndex, 'smooth');
   };
 
   const hasSong = state.current.song !== null;
@@ -130,8 +171,8 @@ export function Lyrics({ state, elapsed, onSeek, onEnable }: Props) {
             <div
               ref={containerRef}
               className="lyrics-scroll"
-              onWheel={() => setAutoScroll(false)}
-              onTouchMove={() => setAutoScroll(false)}
+              onWheel={pauseAutoScroll}
+              onTouchMove={pauseAutoScroll}
             >
               {lyrics.lines.map((line, index) => {
                 const active = index === activeIndex;

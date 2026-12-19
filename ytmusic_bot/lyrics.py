@@ -1008,8 +1008,197 @@ def _lookup_record_sync(song):
     return None
 
 
+# ---------------------------------------------------------------------------
+# NetEase Cloud Music lookup (preferred for Japanese/CJK songs)
+# ---------------------------------------------------------------------------
+
+NETEASE_API = "https://music.163.com/api"
+_NETEASE_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Referer": "https://music.163.com/",
+    "Accept": "application/json",
+}
+_NETEASE_CREDIT_RE = re.compile(
+    r"^\s*(?:作词|作曲|编曲|作詞|編曲|词曲|词|曲|Lyrics|Composer|Arranger|"
+    r"Producer|Mix(?:ing)?|Mastering|混音|母带|母帶|制作人|監製|监制)"
+    r"\s*[:：]",
+    re.IGNORECASE,
+)
+_NETEASE_INSTRUMENTAL_HINTS = (
+    "纯音乐", "純音樂", "此歌曲为没有填词的纯音乐", "instrumental",
+)
+
+
+def is_japanese_song(song):
+    """True when the song metadata looks Japanese/CJK (kana or ideographs)."""
+    if not isinstance(song, dict):
+        return False
+    for key in ("song_name", "song_artist", "song_album", "song_track"):
+        if has_japanese(str(song.get(key) or "")):
+            return True
+    return False
+
+
+def _netease_get(path, params):
+    global _next_request_at
+    url = f"{NETEASE_API}{path}?{urllib.parse.urlencode(params)}"
+    request = urllib.request.Request(url, headers=_NETEASE_HEADERS)
+    with _request_lock:
+        wait = _next_request_at - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            with urllib.request.urlopen(request, timeout=LYRICS_TIMEOUT) as response:
+                raw = response.read()
+            data = json.loads(raw.decode("utf-8", "replace"))
+            _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+            return data
+        except Exception as exc:
+            _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+            raise LyricsRequestError(f"NetEase request failed: {exc!r}") from exc
+
+
+def _netease_candidate(raw):
+    artists = raw.get("artists") or []
+    artist_names = [
+        str(artist.get("name") or "")
+        for artist in artists
+        if isinstance(artist, dict) and artist.get("name")
+    ]
+    album = raw.get("album") or {}
+    duration_ms = _to_float(raw.get("duration"))
+    return {
+        "id": raw.get("id"),
+        "name": str(raw.get("name") or ""),
+        "artists": artist_names,
+        "album": str(album.get("name") or "") if isinstance(album, dict) else "",
+        "duration": duration_ms / 1000.0 if duration_ms else 0.0,
+    }
+
+
+def _netease_record(candidate):
+    # Adapt the candidate to the LRCLIB scoring helpers.
+    return {
+        "id": candidate["id"],
+        "trackName": candidate["name"],
+        "artistName": ", ".join(candidate["artists"]),
+        "albumName": candidate["album"],
+        "duration": candidate["duration"],
+        "syncedLyrics": "netease",
+        "instrumental": False,
+    }
+
+
+def _clean_netease_lrc(text):
+    if not isinstance(text, str):
+        return ""
+    kept = []
+    for raw_line in text.splitlines():
+        content = raw_line.strip()
+        if content:
+            stripped = _TIMESTAMP_RE.sub("", content).strip()
+            if _NETEASE_CREDIT_RE.match(stripped):
+                continue
+        kept.append(raw_line)
+    return "\n".join(kept)
+
+
+def _netease_result(candidate, status, lines=None, synced=""):
+    return LyricsResult(
+        status=status,
+        lines=lines or [],
+        synced_lyrics=synced,
+        plain_lyrics="",
+        instrumental=status == "instrumental",
+        record_id=f"netease:{candidate['id']}",
+        track_name=candidate["name"],
+        artist_name=", ".join(candidate["artists"]),
+        album_name=candidate["album"],
+        duration=candidate["duration"],
+    )
+
+
+def _lookup_netease_sync(song):
+    queries = extract_query_variants(song)
+    if not queries:
+        return None
+    candidates = {}
+    for query in queries[:4]:
+        terms = " ".join(part for part in (query.track, query.artist) if part).strip()
+        if not terms:
+            continue
+        data = _netease_get("/search/get", {
+            "s": terms,
+            "type": 1,
+            "offset": 0,
+            "total": "true",
+            "limit": 6,
+        })
+        result = data.get("result") if isinstance(data, dict) else None
+        songs = result.get("songs") if isinstance(result, dict) else None
+        if not isinstance(songs, list):
+            continue
+        for raw in songs:
+            if not isinstance(raw, dict):
+                continue
+            candidate = _netease_candidate(raw)
+            if candidate["id"] is None or not candidate["name"]:
+                continue
+            score = _candidate_score(_netease_record(candidate), query)
+            if score is None:
+                continue
+            existing = candidates.get(candidate["id"])
+            if existing is None or score > existing["score"]:
+                candidates[candidate["id"]] = {
+                    "candidate": candidate,
+                    "score": score,
+                }
+    if not candidates:
+        return None
+    ranked = sorted(
+        candidates.values(), key=lambda item: item["score"], reverse=True
+    )
+    for entry in ranked[:3]:
+        candidate = entry["candidate"]
+        data = _netease_get("/song/lyric", {
+            "id": candidate["id"],
+            "lv": 1,
+            "kv": 1,
+            "tv": -1,
+        })
+        lrc_block = data.get("lrc") if isinstance(data, dict) else None
+        raw_lrc = lrc_block.get("lyric") if isinstance(lrc_block, dict) else ""
+        if not isinstance(raw_lrc, str) or not raw_lrc.strip():
+            continue
+        cleaned = _clean_netease_lrc(raw_lrc)
+        lines = parse_lrc(cleaned)
+        lowered = raw_lrc.lower()
+        if len(lines) <= 1 and any(
+            hint in raw_lrc or hint in lowered
+            for hint in _NETEASE_INSTRUMENTAL_HINTS
+        ):
+            return _netease_result(candidate, "instrumental")
+        if lines:
+            return _netease_result(
+                candidate, "ready", lines=lines, synced=cleaned
+            )
+    return None
+
+
 def lookup_lyrics(song):
-    """Blocking LRCLIB lookup for a song; saves ready/instrumental results."""
+    """Blocking lyrics lookup; NetEase first for Japanese/CJK songs, then LRCLIB."""
+    if is_japanese_song(song):
+        try:
+            result = _lookup_netease_sync(song)
+        except LyricsRequestError as exc:
+            print(f"[lyrics] NetEase unavailable: {exc}")
+            result = None
+        except Exception as exc:
+            print(f"[lyrics] NetEase lookup error: {exc!r}")
+            result = None
+        if result is not None and result.status in ("ready", "instrumental"):
+            save_lyrics(song.get("song_id") if isinstance(song, dict) else None, result)
+            return result
     try:
         result = _lookup_record_sync(song)
     except LyricsRequestError as exc:

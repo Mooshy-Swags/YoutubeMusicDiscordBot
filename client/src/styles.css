@@ -908,7 +908,7 @@ code {
   font-size: clamp(0.98rem, 0.5vw + 0.82rem, 1.12rem);
   font-weight: 600;
   line-height: 1.35;
-  transition: color 0.25s ease, opacity 0.25s ease, transform 0.25s ease,
+  transition: color 0.2s ease, opacity 0.2s ease, transform 0.2s ease,
     background 0.2s ease;
   transform-origin: left center;
   overflow-wrap: anywhere;
@@ -931,7 +931,7 @@ code {
 }
 
 .lyric-word {
-  transition: color 0.12s linear, opacity 0.12s linear, text-shadow 0.12s linear;
+  transition: color 0.08s linear, opacity 0.08s linear, text-shadow 0.08s linear;
 }
 
 .lyric-line.is-active .lyric-word.is-upcoming {

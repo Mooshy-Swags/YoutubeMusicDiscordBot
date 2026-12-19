@@ -223,7 +223,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
   );
 
   const playing = state?.status === 'playing';
-  const now = useLiveClock(Boolean(playing));
+  const now = useLiveClock(Boolean(playing), tab === 'player' ? 50 : 200);
   const setLyricsVisibility = useCallback(
     async (enabled: boolean) => {
       const ok = await run((apiClient) => api.setLyrics(apiClient, enabled));
