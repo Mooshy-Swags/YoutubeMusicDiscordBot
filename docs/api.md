@@ -8,7 +8,7 @@ shares the queue, player and download state with the Discord commands.
 
 | Variable | Default | Description |
 |---|---|---|
-| `API_HOST` | `auto` | Interface to bind. `auto` binds the host's Tailscale IPv4 (if detected), all non-loopback LAN IPv4 addresses, and `127.0.0.1`; can be set to an explicit IP, `127.0.0.1` (behind `tailscale serve`), or `0.0.0.0`. |
+| `API_HOST` | `auto` | Interface to bind. `auto` binds the host's Tailscale IPv4 (if detected) and `127.0.0.1` only; set an explicit IP (e.g. a LAN IP) or `0.0.0.0` to listen elsewhere. |
 | `API_PORT` | `8765` | TCP port. |
 | `API_MASTER_PASSWORD` | — | Shared master password; the app exchanges it for a signed session token. |
 | `API_MASTER_USER_ID` | — | Optional Discord user ID used as the requester for master-password sessions. Without it those songs have no requester. |
@@ -83,14 +83,19 @@ Errors are JSON `{ "error": "message" }` with an appropriate status code
 ## WebSocket state stream
 
 `GET /api/ws?token=…&client=<session>&lyrics=0|1` sends
-`{"type": "state", "state": {...}}` on connect and whenever the snapshot
-changes while playback is active, plus
+`{"type": "state", "state": {...}, "partial": false}` on connect and whenever
+the snapshot changes while playback is active, plus
 `{"type": "notice", "message": "...", "level": "info|error"}` for async
-notifications. Each connection gets its own `lyrics`/`lyrics_enabled` state
-based on its client session; the optional `lyrics` query parameter restores the
-client's saved preference when it connects (and after a server restart).
-Clients may send `"ping"` (answered with `{"type":"pong"}`) or `"refresh"`
-(forces a state push).
+notifications. After the initial full state, updates are sent as partial
+diffs (`"partial": true`) containing only the changed top-level keys (for
+example `current` while playing, or `lyrics`/`queue` only when they change);
+clients merge them into the previous state. Each connection gets its own
+`lyrics`/`lyrics_enabled` state based on its client session; the optional
+`lyrics` query parameter restores the client's saved preference when it
+connects (and after a server restart). Expiring master-password sessions are
+closed with WebSocket close code `4001` (`Session expired`) when their token
+expires, after which REST calls return `401`. Clients may send `"ping"`
+(answered with `{"type":"pong"}`) or `"refresh"` (forces a state push).
 
 Key state fields:
 

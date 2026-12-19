@@ -183,12 +183,16 @@ def state_for_user(state, bot, principal):
     return state
 
 
-def state_for_client(state, bot, principal, client_id):
+def state_for_client(state, bot, principal, client_id, lyrics_payload=None):
     """Personalize user identity and per-session lyrics state."""
     state = dict(state_for_user(state, bot, principal))
-    enabled = lyrics_service.is_enabled(client_id)
-    state["lyrics_enabled"] = enabled
-    state["lyrics"] = lyrics_service.snapshot(
-        song_management.get_song(), enabled
-    )
+    if lyrics_payload is None:
+        enabled = lyrics_service.is_enabled(client_id)
+        state["lyrics_enabled"] = enabled
+        state["lyrics"] = lyrics_service.snapshot(
+            song_management.get_song(), enabled
+        )
+    else:
+        state["lyrics_enabled"] = bool(lyrics_payload.get("enabled"))
+        state["lyrics"] = lyrics_payload
     return state

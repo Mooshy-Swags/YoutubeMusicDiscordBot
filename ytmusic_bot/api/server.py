@@ -12,7 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import paths, prompts
+from .. import paths, prompts, song_management
 from ..config import env_int, env_str
 from . import actions, auth, events, lyrics_service
 from .actions import ActionError
@@ -75,57 +75,8 @@ def detect_tailscale_ipv4():
     return None
 
 
-def detect_local_ipv4s():
-    """Return all non-loopback, non-link-local IPv4 addresses on this host."""
-    addresses = []
-    if shutil.which("ip"):
-        try:
-            result = subprocess.run(
-                ["ip", "-4", "-o", "addr", "show", "up"],
-                capture_output=True, text=True, timeout=2,
-            )
-            for line in result.stdout.splitlines():
-                parts = line.split()
-                if "inet" not in parts:
-                    continue
-                index = parts.index("inet") + 1
-                if index < len(parts) and "/" in parts[index]:
-                    addresses.append(parts[index].split("/", 1)[0])
-        except Exception:
-            pass
-    if not addresses:
-        try:
-            import fcntl
-            import struct
-
-            for _index, name in socket.if_nameindex():
-                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                try:
-                    packed = struct.pack("256s", name.encode()[:15])
-                    response = fcntl.ioctl(sock.fileno(), 0x8915, packed)
-                    addresses.append(socket.inet_ntoa(response[20:24]))
-                except Exception:
-                    pass
-                finally:
-                    sock.close()
-        except Exception:
-            pass
-    valid = []
-    for value in addresses:
-        try:
-            address = ipaddress.IPv4Address(value)
-        except ValueError:
-            continue
-        if address.is_loopback or address.is_link_local or address.is_unspecified:
-            continue
-        text = str(address)
-        if text not in valid:
-            valid.append(text)
-    return valid
-
-
 def resolve_bind_hosts():
-    """Return (hosts, tailscale_ip). 'auto' listens on tailnet + LAN + loopback."""
+    """Return (hosts, tailscale_ip). 'auto' listens on tailnet + loopback only."""
     configured = env_str("API_HOST", "auto")
     if configured.lower() not in ("auto", "tailscale"):
         return [configured], None
@@ -133,11 +84,7 @@ def resolve_bind_hosts():
     hosts = []
     if tailscale_ip:
         hosts.append(tailscale_ip)
-    for address in detect_local_ipv4s():
-        if address not in hosts:
-            hosts.append(address)
-    if "127.0.0.1" not in hosts:
-        hosts.append("127.0.0.1")
+    hosts.append("127.0.0.1")
     return hosts, tailscale_ip
 
 _client_setting = env_str("API_CLIENT_DIR", "client/dist")
@@ -174,6 +121,10 @@ async def _json_body(request):
     return data
 
 
+def _state_key_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
 class Hub:
     """Tracks WebSocket clients and broadcasts state snapshots/notices."""
 
@@ -183,7 +134,6 @@ class Hub:
         self.clients = {}
         self.task = None
         self._wake = asyncio.Event()
-        self._last_payload = None
         self._send_tasks = set()
 
     def notify(self):
@@ -213,22 +163,64 @@ class Hub:
         for ws in list(self.clients):
             self._spawn_send(ws, payload)
 
+    async def prune_expired(self):
+        now = time.time()
+        for ws, info in list(self.clients.items()):
+            expires_at = info.get("expires_at")
+            if expires_at and expires_at <= now:
+                self.clients.pop(ws, None)
+                try:
+                    await ws.close(code=4001, message=b"Session expired")
+                except Exception:
+                    pass
+
     async def broadcast_state(self, force=False):
         if not self.clients:
             return
         try:
-            state = await build_state(self.bot)
+            base_state = await build_state(self.bot)
         except Exception as exc:
             print(f"[api] state build failed: {exc!r}")
             return
+        song = song_management.get_song()
+        lyrics_payloads = {False: lyrics_service.snapshot(song, False)}
         for ws, info in list(self.clients.items()):
-            personalized = state_for_client(
-                state, self.bot, info["principal"], info["client_id"]
-            )
-            payload = json.dumps({"type": "state", "state": personalized})
-            if not force and payload == info["last_payload"]:
+            if ws not in self.clients:
                 continue
-            info["last_payload"] = payload
+            enabled = lyrics_service.is_enabled(info["client_id"])
+            if enabled and True not in lyrics_payloads:
+                lyrics_payloads[True] = lyrics_service.snapshot(song, True)
+            personalized = state_for_client(
+                base_state,
+                self.bot,
+                info["principal"],
+                info["client_id"],
+                lyrics_payload=lyrics_payloads[enabled],
+            )
+            new_keys = {
+                key: _state_key_json(value)
+                for key, value in personalized.items()
+            }
+            last_keys = info.get("state_keys")
+            if force or last_keys is None:
+                payload_state = personalized
+                partial = False
+            else:
+                changed = {
+                    key: value
+                    for key, value in personalized.items()
+                    if last_keys.get(key) != new_keys[key]
+                }
+                if not changed:
+                    continue
+                payload_state = changed
+                partial = True
+            info["state_keys"] = new_keys
+            payload = json.dumps({
+                "type": "state",
+                "state": payload_state,
+                "partial": partial,
+            })
             self._spawn_send(ws, payload)
 
     async def run(self):
@@ -238,6 +230,7 @@ class Hub:
             except asyncio.TimeoutError:
                 pass
             self._wake.clear()
+            await self.prune_expired()
             await self.broadcast_state()
 
 
@@ -435,7 +428,8 @@ async def handle_ws(request):
     info = {
         "principal": principal,
         "client_id": client_id,
-        "last_payload": None,
+        "expires_at": principal.get("exp"),
+        "state_keys": None,
     }
     ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
     await ws.prepare(request)
@@ -443,8 +437,15 @@ async def handle_ws(request):
     try:
         state = await build_state(bot)
         personalized = state_for_client(state, bot, principal, client_id)
-        payload = json.dumps({"type": "state", "state": personalized})
-        info["last_payload"] = payload
+        info["state_keys"] = {
+            key: _state_key_json(value)
+            for key, value in personalized.items()
+        }
+        payload = json.dumps({
+            "type": "state",
+            "state": personalized,
+            "partial": False,
+        })
         await ws.send_str(payload)
         async for message in ws:
             if message.type == web.WSMsgType.TEXT:
@@ -587,7 +588,7 @@ async def start(bot):
     ))
     if env_str("API_HOST", "auto").lower() in ("auto", "tailscale") and not tailscale_ip:
         print(
-            "[api] no Tailscale IPv4 detected; bound to local/LAN addresses only. "
+            "[api] no Tailscale IPv4 detected; bound to loopback only. "
             "Start Tailscale or set API_HOST=<tailscale-ip> (or 0.0.0.0)."
         )
     return True

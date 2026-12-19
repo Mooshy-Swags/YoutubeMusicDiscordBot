@@ -97,6 +97,15 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
     let socket: WebSocket | null = null;
     let retryTimer = 0;
     let attempts = 0;
+    let authCheckInFlight = false;
+
+    const scheduleReconnect = () => {
+      if (disposed) return;
+      attempts += 1;
+      setWsStatus('reconnecting');
+      const delay = Math.min(6000, 600 * 2 ** Math.min(attempts - 1, 4));
+      retryTimer = window.setTimeout(connect, delay);
+    };
 
     const connect = () => {
       if (disposed) return;
@@ -115,14 +124,20 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
         try {
           const message = JSON.parse(event.data) as {
             type: string;
-            state?: State;
+            state?: Partial<State>;
+            partial?: boolean;
             message?: string;
             level?: string;
           };
           if (message.type === 'state' && message.state) {
             receivedAtRef.current = performance.now();
-            setState(message.state);
-            saveLyricsPref(Boolean(message.state.lyrics?.enabled));
+            const incoming = message.state;
+            const partial = Boolean(message.partial);
+            setState((previous) =>
+              !previous || !partial
+                ? (incoming as State)
+                : { ...previous, ...incoming },
+            );
           } else if (message.type === 'notice' && message.message) {
             addToast(
               message.message,
@@ -140,10 +155,24 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
       socket.onclose = () => {
         if (disposed) return;
         setWsStatus('offline');
-        attempts += 1;
-        setWsStatus('reconnecting');
-        const delay = Math.min(6000, 600 * 2 ** Math.min(attempts - 1, 4));
-        retryTimer = window.setTimeout(connect, delay);
+        if (authCheckInFlight) return;
+        authCheckInFlight = true;
+        // If the session/token expired, log out instead of retrying forever.
+        api
+          .me(client)
+          .then(() => {
+            authCheckInFlight = false;
+            scheduleReconnect();
+          })
+          .catch((err) => {
+            authCheckInFlight = false;
+            if (disposed) return;
+            if (err instanceof ApiError && err.status === 401) {
+              onLogout();
+              return;
+            }
+            scheduleReconnect();
+          });
       };
       socket.onerror = () => {
         socket?.close();
@@ -163,7 +192,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
       window.clearInterval(pingTimer);
       socket?.close();
     };
-  }, [client, addToast]);
+  }, [client, addToast, onLogout]);
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -244,6 +273,10 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
   }, [state, now]);
 
   stateRef.current = state;
+
+  useEffect(() => {
+    if (state?.lyrics) saveLyricsPref(Boolean(state.lyrics.enabled));
+  }, [state?.lyrics?.enabled]);
 
   useEffect(() => {
     const desktop = window.desktopMedia;

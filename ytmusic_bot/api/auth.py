@@ -135,7 +135,11 @@ def verify_session(token, master, now=None):
     user_id = payload.get("uid")
     if user_id is not None and not isinstance(user_id, int):
         return None
-    return {"kind": "master", "user_id": user_id}
+    return {
+        "kind": "master",
+        "user_id": user_id,
+        "exp": int(payload["exp"]),
+    }
 
 
 def verify_password(password, master):
