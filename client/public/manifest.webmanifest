@@ -1,7 +1,7 @@
 {
-  "name": "YT Music Remote",
-  "short_name": "YTM Remote",
-  "description": "Remote control for the YouTube Music Discord bot",
+  "name": "Discord Music Remote",
+  "short_name": "Discord Music",
+  "description": "Remote control for the Discord music bot",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

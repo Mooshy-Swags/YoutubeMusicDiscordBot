@@ -283,7 +283,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
         <header className="topbar">
           <div className="brand">
             <LogoMark size={30} />
-            <span className="brand-name">YT Music Remote</span>
+            <span className="brand-name">Discord Music Remote</span>
           </div>
 
           <nav className="topnav" aria-label="Primary navigation">

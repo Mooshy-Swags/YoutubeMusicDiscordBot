@@ -101,7 +101,7 @@ export function Login({ notice, onConnect }: Props) {
         <div className="login-brand">
           <LogoMark size={48} />
           <div>
-            <h1>YT Music Remote</h1>
+            <h1>Discord Music Remote</h1>
             <p>Control the bot's queue from any device on your tailnet.</p>
           </div>
         </div>
