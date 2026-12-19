@@ -12,10 +12,15 @@ import re
 
 from .. import lyrics as lyrics_lib
 from .. import song_management
+from ..config import env_float
 from ..paths import DATA_DIR
 from . import events
 
 STATE_PATH = os.path.join(str(DATA_DIR), "api_state.json")
+
+# The app uses its own lyric offset (default 0); LYRICS_OFFSET stays the
+# Discord bot's setting.
+APP_LYRICS_OFFSET = env_float("APP_LYRICS_OFFSET", 0.0)
 
 enabled = False
 _song_id = None
@@ -197,7 +202,7 @@ def snapshot(song):
     return {
         "enabled": True,
         "status": "ready",
-        "offset": lyrics_lib.LYRICS_OFFSET,
+        "offset": APP_LYRICS_OFFSET,
         "lines": _render_lines(_result, song_id),
     }
 

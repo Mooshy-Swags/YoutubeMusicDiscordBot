@@ -91,7 +91,7 @@ Key state fields:
   `page_size`, `total`
 - `loop_mode`, `lyrics_enabled`
 - `lyrics`: app-only lyrics feed: `enabled`, `status`
-  (`off|loading|ready|instrumental|unavailable|error`), `offset`, and `lines`
+  (`off|loading|ready|instrumental|unavailable|error`), `offset` (from `APP_LYRICS_OFFSET`, default 0), and `lines`
   where each line has `time`, `text`, optional `romaji`, and `words`
   (`{text, start, end}`) for word-by-word highlighting
 - `downloads`: pending count and active playlist batches
