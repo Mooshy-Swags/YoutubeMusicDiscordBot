@@ -7,6 +7,8 @@ class MprisMedia {
     this.receivedAt = Date.now();
     this.lastMetadataKey = null;
     this.currentTrackId = null;
+    this.pendingLoopStatus = null;
+    this.pendingLoopTimer = null;
     this.onCommand = callbacks.onCommand || (() => {});
     this.onRaise = callbacks.onRaise || (() => {});
     this.onQuit = callbacks.onQuit || (() => {});
@@ -53,6 +55,19 @@ class MprisMedia {
         send('setPosition', event.position / 1e6);
       });
       player.on('loopStatus', (loopStatus) => {
+        // Remember the externally requested value so a stale state push
+        // arriving before the bot confirms doesn't revert the loop button.
+        this.pendingLoopStatus = loopStatus;
+        if (this.pendingLoopTimer) clearTimeout(this.pendingLoopTimer);
+        this.pendingLoopTimer = setTimeout(() => {
+          this.pendingLoopTimer = null;
+          this.pendingLoopStatus = null;
+          if (this.player && this.state) {
+            const mode = this.state.loop_mode;
+            this.player.loopStatus =
+              mode === 1 ? 'Playlist' : mode === 2 ? 'Track' : 'None';
+          }
+        }, 2500);
         const mode = loopStatus === 'Track' ? 2 : loopStatus === 'Playlist' ? 1 : 0;
         send('setLoop', mode);
       });
@@ -85,9 +100,20 @@ class MprisMedia {
     player.canGoNext = inCall;
     player.canGoPrevious = inCall;
     player.canSeek = inCall && hasSong;
-    player.loopStatus =
+    const desiredLoop =
       state && state.loop_mode === 1 ? 'Playlist' :
       state && state.loop_mode === 2 ? 'Track' : 'None';
+    if (this.pendingLoopStatus) {
+      if (desiredLoop === this.pendingLoopStatus) {
+        if (this.pendingLoopTimer) clearTimeout(this.pendingLoopTimer);
+        this.pendingLoopTimer = null;
+        this.pendingLoopStatus = null;
+        player.loopStatus = desiredLoop;
+      }
+      // Otherwise wait briefly for the bot's state to catch up.
+    } else {
+      player.loopStatus = desiredLoop;
+    }
 
     if (hasSong) {
       const safeId = String(state.song_id || 'track').replace(/[^A-Za-z0-9_]/g, '_');
@@ -134,6 +160,10 @@ class MprisMedia {
   }
 
   destroy() {
+    if (this.pendingLoopTimer) {
+      clearTimeout(this.pendingLoopTimer);
+      this.pendingLoopTimer = null;
+    }
     if (!this.player) return;
     try {
       this.player.playbackStatus = 'Stopped';
