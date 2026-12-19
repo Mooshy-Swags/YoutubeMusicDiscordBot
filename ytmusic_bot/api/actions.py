@@ -182,10 +182,11 @@ async def toggle_playback(bot):
 async def skip(bot):
     vc = _require_voice(bot)
     if player.is_transitioning():
-        raise ActionError(TRANSITIONING)
+        # A skip/seek is already happening (e.g. double-tap); ignore quietly.
+        return {"status": "busy"}
     if not (vc.is_playing() or vc.is_paused()):
         if not player.begin_direct_transition():
-            raise ActionError(TRANSITIONING)
+            return {"status": "busy"}
         try:
             song = song_management.move_next()
             if song is None:
@@ -197,7 +198,7 @@ async def skip(bot):
     if vc.is_paused():
         vc.resume()
     if not player.begin_seek(vc, next=True):
-        raise ActionError(TRANSITIONING)
+        return {"status": "busy"}
     return {"status": "skipped"}
 
 

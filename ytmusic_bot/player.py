@@ -39,6 +39,7 @@ _saved_queue_message_id = None
 ANNOUNCE_DEBOUNCE = env_float("ANNOUNCE_DEBOUNCE", 0.75, 0.05)
 PROGRESS_UPDATE_INTERVAL = env_float("PROGRESS_UPDATE_INTERVAL", 2.5, 0.25)
 SEEK_STEP = env_int("SEEK_STEP", 15, 1)
+TRANSITION_WATCHDOG = env_float("TRANSITION_WATCHDOG", 5.0, 0.5)
 PLAYLIST_GEO_TIMEOUT = env_int("PLAYLIST_GEO_TIMEOUT", 15, 5)
 SINGLE_GEO_TIMEOUT = env_int("SINGLE_GEO_TIMEOUT", 30, 5)
 _announce_buffer = []
@@ -402,6 +403,7 @@ progress_task = None
 _starting_playback = False
 _advancing = False
 _stop_pending = False
+_stop_generation = None
 _direct_transition = False
 _playback_generation = 0
 
@@ -857,7 +859,7 @@ async def reconnect_voice(bot):
 
 
 async def _play(vc, song, offset=0.0, paused=False):
-    global progress_task, _playback_generation
+    global progress_task, _playback_generation, _stop_pending, _stop_generation
 
     song_id = song.get("song_id")
     path = music.get_path(song_id)
@@ -893,6 +895,10 @@ async def _play(vc, song, offset=0.0, paused=False):
     _start_timer(offset)
     _playback_generation += 1
     generation = _playback_generation
+    # A new source supersedes any pending seek/stop from the previous one.
+    _stop_pending = False
+    _stop_generation = None
+    reset_seek()
     print(f"[player] playing {song.get('song_name')!r} ({path})", flush=True)
     connection = getattr(vc, "_connection", None)
     if connection is not None:
@@ -920,10 +926,18 @@ async def _play(vc, song, offset=0.0, paused=False):
         mark_pause()
 
     prepare_lyrics(song)
-    await refresh_panel()
     if progress_task is not None:
         progress_task.cancel()
     progress_task = asyncio.create_task(update_progress(vc))
+
+    async def _refresh_after_start():
+        try:
+            await refresh_panel()
+        except Exception as e:
+            print(f"[player] panel refresh after start failed: {e!r}")
+
+    # Don't hold the transition flags while talking to the Discord API.
+    asyncio.create_task(_refresh_after_start())
 
 async def remove_panel():
     global panel_message, queue_message, queue_page, _last_panel_signature
@@ -955,7 +969,7 @@ def begin_seek(vc, *, next=False, previous=False, start=False, end=False,
                target=None, position=None, paused=False):
     """Reserve a stop-triggered transition, ignoring overlapping requests."""
     global seek_previous, seek_next, seek_start, seek_end, seek_target
-    global seek_position, seek_paused, _stop_pending
+    global seek_position, seek_paused, _stop_pending, _stop_generation
     if is_transitioning():
         return False
     reset_seek()
@@ -973,12 +987,29 @@ def begin_seek(vc, *, next=False, previous=False, start=False, end=False,
         seek_position = position
         seek_paused = paused
     _stop_pending = True
+    _stop_generation = _playback_generation
     try:
         vc.stop()
     except Exception:
         _stop_pending = False
+        _stop_generation = None
         reset_seek()
         raise
+
+    async def _watchdog():
+        await asyncio.sleep(TRANSITION_WATCHDOG)
+        global _stop_pending, _stop_generation
+        if _stop_pending and _stop_generation == _playback_generation:
+            if not (_advancing or _starting_playback or _direct_transition):
+                print("[player] clearing stuck track transition", flush=True)
+                _stop_pending = False
+                _stop_generation = None
+                reset_seek()
+
+    try:
+        asyncio.get_running_loop().create_task(_watchdog())
+    except RuntimeError:
+        pass
     return True
 
 
@@ -1036,15 +1067,22 @@ async def clear_download_panel():
 
 async def _maybe_next(vc, generation=None):
     global seek_previous, seek_next, seek_start, seek_end, seek_target
-    global _advancing, _stop_pending
+    global _advancing, _stop_pending, _stop_generation
 
     if generation is not None and generation != _playback_generation:
         # Stale after-callback from a source that has already been replaced.
+        if _stop_generation == generation:
+            _stop_pending = False
+            _stop_generation = None
         return
     if _advancing or _starting_playback or _direct_transition:
+        if _stop_generation == generation:
+            _stop_pending = False
+            _stop_generation = None
         return
     _advancing = True
     _stop_pending = False
+    _stop_generation = None
     try:
         seek_start_now = seek_start
         seek_end_now = seek_end
