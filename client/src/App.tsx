@@ -224,6 +224,14 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
 
   const playing = state?.status === 'playing';
   const now = useLiveClock(Boolean(playing));
+  const setLyricsVisibility = useCallback(
+    async (enabled: boolean) => {
+      const ok = await run((apiClient) => api.setLyrics(apiClient, enabled));
+      if (ok) saveLyricsPref(enabled);
+    },
+    [run],
+  );
+
   const elapsed = useMemo(() => {
     if (!state?.current.song) return 0;
     if (state.status !== 'playing') return state.current.elapsed;
@@ -249,14 +257,6 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
       </div>
     );
   }
-
-  const setLyricsVisibility = useCallback(
-    async (enabled: boolean) => {
-      const ok = await run((apiClient) => api.setLyrics(apiClient, enabled));
-      if (ok) saveLyricsPref(enabled);
-    },
-    [run],
-  );
 
   const playerActions: PlayerActions = {
     toggle: () => void run((apiClient) => api.toggle(apiClient)),
