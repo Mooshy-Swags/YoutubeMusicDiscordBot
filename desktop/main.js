@@ -1,9 +1,19 @@
-const { app, BrowserWindow, protocol, ipcMain, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  nativeImage,
+  protocol,
+  ipcMain,
+  shell,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { MprisMedia } = require('./mpris');
 
 const RENDERER_DIR = path.join(__dirname, 'renderer');
+const startHidden = process.argv.includes('--hidden');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -32,6 +42,10 @@ const MIME_TYPES = {
 
 let mainWindow = null;
 let media = null;
+let tray = null;
+let isQuitting = false;
+let latestState = null;
+let trayMenuKey = null;
 
 function registerProtocol() {
   protocol.handle('app', (request) => {
@@ -66,12 +80,82 @@ function registerProtocol() {
   });
 }
 
+function sendMediaCommand(command) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('media-command', command);
+  }
+}
+
+function showWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function trayStatusLabel() {
+  if (!latestState || !latestState.inCall || !latestState.title) return 'Not playing';
+  const artist = latestState.artist ? ` — ${latestState.artist}` : '';
+  const text = `${latestState.title}${artist}`;
+  return text.length > 64 ? `${text.slice(0, 63)}…` : text;
+}
+
+function refreshTray() {
+  if (!tray) return;
+  const status = latestState ? latestState.status : 'idle';
+  const key = `${trayStatusLabel()}|${status}|${latestState && latestState.inCall ? 1 : 0}`;
+  if (key === trayMenuKey) return;
+  trayMenuKey = key;
+  const label = trayStatusLabel();
+  tray.setToolTip(`Discord Music Remote — ${label}`);
+  const playing = status === 'playing';
+  const menu = Menu.buildFromTemplate([
+    { label, enabled: false },
+    { type: 'separator' },
+    { label: playing ? 'Pause' : 'Play', click: () => sendMediaCommand({ action: 'playpause' }) },
+    { label: 'Next', click: () => sendMediaCommand({ action: 'next' }) },
+    { label: 'Previous', click: () => sendMediaCommand({ action: 'previous' }) },
+    { type: 'separator' },
+    { label: 'Show window', click: showWindow },
+    {
+      label: 'Quit',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  try {
+    const iconPath = path.join(RENDERER_DIR, 'icons', 'icon-192.png');
+    let image = nativeImage.createFromPath(iconPath);
+    if (!image.isEmpty()) {
+      image = image.resize({ width: 32, height: 32 });
+    }
+    tray = new Tray(image);
+    tray.setToolTip('Discord Music Remote');
+    tray.on('click', showWindow);
+    tray.on('double-click', showWindow);
+    refreshTray();
+  } catch (err) {
+    console.error('[tray] failed to initialize:', err);
+    tray = null;
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 820,
     minWidth: 360,
     minHeight: 540,
+    show: false,
     backgroundColor: '#090b10',
     title: 'Discord Music Remote',
     icon: path.join(RENDERER_DIR, 'icons', 'icon-512.png'),
@@ -81,6 +165,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: false,
     },
   });
   mainWindow.setMenuBarVisibility(false);
@@ -89,6 +174,14 @@ function createWindow() {
     return { action: 'deny' };
   });
   mainWindow.loadURL('app://bundle/index.html');
+  mainWindow.once('ready-to-show', () => {
+    if (!startHidden) mainWindow.show();
+  });
+  mainWindow.on('close', (event) => {
+    if (isQuitting || !tray) return;
+    event.preventDefault();
+    mainWindow.hide();
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -104,40 +197,39 @@ if (!gotLock) {
   }
 
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    showWindow();
   });
 
   app.whenReady().then(() => {
     registerProtocol();
+    createTray();
     media = new MprisMedia({
-      onCommand: (command) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('media-command', command);
-        }
+      onCommand: sendMediaCommand,
+      onRaise: showWindow,
+      onQuit: () => {
+        isQuitting = true;
+        app.quit();
       },
-      onRaise: () => {
-        if (!mainWindow) return;
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-      },
-      onQuit: () => app.quit(),
     });
     media.init();
     ipcMain.on('media-state', (_event, state) => {
+      latestState = state || null;
       if (media) media.updateState(state);
+      refreshTray();
     });
     createWindow();
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
+    app.on('activate', showWindow);
   });
 
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => {
+    if (isQuitting) app.quit();
+  });
   app.on('before-quit', () => {
+    isQuitting = true;
     if (media) media.destroy();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
   });
 }

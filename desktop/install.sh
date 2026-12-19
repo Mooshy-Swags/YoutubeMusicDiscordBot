@@ -35,5 +35,21 @@ StartupNotify=true
 DESKTOP
 chmod +x "$DATA_HOME/applications/discord-music-remote.desktop"
 
+if [ "${1:-}" = "--autostart" ]; then
+  mkdir -p "$HOME/.config/autostart"
+  cat > "$HOME/.config/autostart/discord-music-remote.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Discord Music Remote
+Comment=Control the Discord music bot
+Exec="$INSTALL_DIR/Discord Music Remote" --class=discord-music-remote --hidden
+Icon=discord-music-remote
+Terminal=false
+X-GNOME-Autostart-enabled=true
+DESKTOP
+  echo "Enabled autostart (starts hidden in the tray on login)"
+fi
+
 echo "Installed Discord Music Remote to $INSTALL_DIR"
 echo "Launcher: discord-music-remote (or the desktop application menu)"
+echo "Closing the window hides the app to the system tray; use the tray menu to quit."

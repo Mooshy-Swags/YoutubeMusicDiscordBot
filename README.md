@@ -158,6 +158,12 @@ the server address. The API server allows cross-origin requests so the desktop
 wrapper can call it; rebuild the desktop package after changing the client.
 For development, `npm start` in `desktop/` runs the unpacked app.
 
+Closing the window **hides the app to the system tray** instead of quitting;
+it keeps receiving state, playing media controls (MPRIS) and exposing
+Play/Pause/Next/Previous/Show/Quit in the tray menu. Run with `--hidden` to
+start in the tray without showing the window, and run `./install.sh
+--autostart` to create an autostart entry that launches it hidden on login.
+
 ## Configuration
 
 All settings can be set in `.env` (copy `.env.example`) or the process
