@@ -150,13 +150,28 @@ async def build_state(bot):
     }
 
 
-def state_for_user(state, bot, user_id):
+def principal_display(bot, principal):
+    if not principal:
+        return None
+    user_id = principal.get("user_id")
+    display = _user_name(bot, user_id)
+    if display:
+        return display
+    if principal.get("kind") == "master":
+        return "Master" if user_id is None else f"User {user_id}"
+    if user_id is not None:
+        return f"User {user_id}"
+    return "Guest"
+
+
+def state_for_user(state, bot, principal):
     """Attach the caller's identity to a state snapshot."""
-    if user_id is None:
+    if not principal:
         return state
     state = dict(state)
     state["user"] = {
-        "id": user_id,
-        "display_name": _user_name(bot, user_id),
+        "id": principal.get("user_id"),
+        "display_name": principal_display(bot, principal),
+        "kind": principal.get("kind"),
     }
     return state

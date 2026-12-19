@@ -113,6 +113,45 @@ export class ApiClient {
   }
 }
 
+export async function loginWithPassword(
+  serverUrl: string,
+  password: string,
+): Promise<{ token: string; user_id: number | null }> {
+  const base = normalizeBase(serverUrl || window.location.origin);
+  let response: Response;
+  try {
+    response = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+      cache: 'no-store',
+    });
+  } catch {
+    throw new ApiError('Could not reach the server.', 0);
+  }
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const message =
+      typeof data === 'object' && data !== null && 'error' in data
+        ? String((data as { error: unknown }).error)
+        : `Login failed (${response.status}).`;
+    throw new ApiError(message, response.status);
+  }
+  const result = data as { token?: unknown; user_id?: unknown };
+  if (typeof result?.token !== 'string' || !result.token) {
+    throw new ApiError('Login failed.', 500);
+  }
+  return {
+    token: result.token,
+    user_id: typeof result.user_id === 'number' ? result.user_id : null,
+  };
+}
+
 export const api = {
   me: (client: ApiClient) =>
     client.request<{ user_id: number; display_name: string | null }>('/api/me'),

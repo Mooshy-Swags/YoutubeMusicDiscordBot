@@ -124,7 +124,11 @@ export interface State {
     batches: DownloadBatch[];
   };
   prompts: Prompt[];
-  user: { id: number; display_name: string | null } | null;
+  user: {
+    id: number | null;
+    display_name: string | null;
+    kind?: string;
+  } | null;
 }
 
 export type LoopMode = 0 | 1 | 2;

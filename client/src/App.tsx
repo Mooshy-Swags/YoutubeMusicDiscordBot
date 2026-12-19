@@ -430,7 +430,10 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
               <div>
                 <dt>Signed in as</dt>
                 <dd>
-                  {state.user?.display_name ?? `User ${state.user?.id ?? ''}`}
+                  {state.user?.display_name ??
+                    (state.user?.id != null
+                      ? `User ${state.user.id}`
+                      : 'Signed in')}
                 </dd>
               </div>
               <div>

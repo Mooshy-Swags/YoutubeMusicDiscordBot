@@ -10,7 +10,13 @@ shares the queue, player and download state with the Discord commands.
 |---|---|---|
 | `API_HOST` | `127.0.0.1` | Interface to bind. Keep loopback behind `tailscale serve`, or use the host's Tailscale IP. |
 | `API_PORT` | `8765` | TCP port. |
-| `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs. If unset, the API does not start. |
+| `API_MASTER_PASSWORD` | — | Shared master password; the app exchanges it for a signed session token. |
+| `API_MASTER_USER_ID` | — | Optional Discord user ID used as the requester for master-password sessions. Without it those songs have no requester. |
+| `API_SESSION_DAYS` | `30` | Lifetime of a master-password session token. Changing the password invalidates all existing sessions. |
+| `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs (alternative or addition to the master password). |
+
+If neither `API_MASTER_PASSWORD` nor `API_TOKENS` is set, the API does not
+start.
 | `API_CLIENT_DIR` | `client/dist` | Built client files to serve. |
 
 Each token maps to a Discord user ID, which is used as the requester for
@@ -18,10 +24,22 @@ songs queued from the app (so requester pings and attribution still work).
 
 ## Authentication
 
-Every `/api/*` route except `/api/health` requires the token:
+Every `/api/*` route except `/api/health` and `/api/login` requires a token:
 
 - REST: `Authorization: Bearer <token>`
 - WebSocket: `/api/ws?token=<token>`
+
+There are two ways to get a token:
+
+- **Master password**: `POST /api/login` with `{ "password": "..." }` returns
+  `{ "token": "...", "user_id": ... }`. The token is HMAC-signed with a key
+  derived from the password, expires after `API_SESSION_DAYS`, and is valid
+  until the password changes. Failed logins are throttled per client IP.
+- **Personal token**: use an entry from `API_TOKENS` directly as the Bearer
+  token / WebSocket query parameter.
+
+The authenticated principal has a `kind` (`master` or `token`). Master sessions
+use `API_MASTER_USER_ID` as their Discord requester identity if set.
 
 ## Pages
 
@@ -33,6 +51,7 @@ missing, `/` returns a short plain-text message with the build command.
 | Method | Path | Body | Description |
 |---|---|---|---|
 | GET | `/api/health` | — | Unauthenticated liveness check |
+| POST | `/api/login` | `{password}` | Exchange the master password for a session token |
 | GET | `/api/me` | — | Current user ID / display name |
 | GET | `/api/state` | — | Full state snapshot |
 | POST | `/api/play` | `{query}` | Search, queue a song/URL/playlist, or return a search prompt |

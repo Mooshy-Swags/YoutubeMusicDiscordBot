@@ -3,6 +3,7 @@
 import asyncio
 import json
 import mimetypes
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -11,7 +12,7 @@ from .. import paths, prompts
 from ..config import env_int, env_str
 from . import actions, auth, events
 from .actions import ActionError
-from .state import build_state, state_for_user
+from .state import build_state, principal_display, state_for_user
 
 API_HOST = env_str("API_HOST", "127.0.0.1")
 API_PORT = env_int("API_PORT", 8765, 1, 65535)
@@ -116,16 +117,19 @@ class Hub:
 @web.middleware
 async def auth_middleware(request, handler):
     tokens = request.app["tokens"]
+    master = request.app["master"]
     path = request.path
-    if path == "/api/health" or not path.startswith("/api"):
+    if path in ("/api/health", "/api/login") or not path.startswith("/api"):
+        request["user"] = None
         request["user_id"] = None
         return await handler(request)
-    user_id = auth.authenticate(request, tokens)
-    if user_id is None:
+    principal = auth.authenticate(request, tokens, master)
+    if principal is None:
         return web.json_response(
             {"error": "Unauthorized."}, status=401, headers=NO_STORE
         )
-    request["user_id"] = user_id
+    request["user"] = principal
+    request["user_id"] = principal.get("user_id")
     return await handler(request)
 
 
@@ -196,43 +200,78 @@ def _wrap_action(action):
     return handler
 
 
+_LOGIN_WINDOW = 300.0
+_LOGIN_MAX_FAILURES = 8
+_login_failures = {}
+
+
+async def handle_login(request):
+    master = request.app["master"]
+    if master is None:
+        return _json(
+            {"error": "Master password login is not enabled."}, status=404
+        )
+    try:
+        body = await _json_body(request)
+    except ActionError as exc:
+        return _json({"error": exc.message}, status=exc.status)
+    password = body.get("password")
+    if not isinstance(password, str) or not password:
+        return _json({"error": "Enter the password."}, status=400)
+
+    remote = request.remote or "unknown"
+    now = time.monotonic()
+    failures = [
+        stamp for stamp in _login_failures.get(remote, [])
+        if now - stamp < _LOGIN_WINDOW
+    ]
+    if len(failures) >= _LOGIN_MAX_FAILURES:
+        _login_failures[remote] = failures
+        return _json(
+            {"error": "Too many attempts. Try again later."}, status=429
+        )
+    if not auth.verify_password(password, master):
+        failures.append(now)
+        _login_failures[remote] = failures
+        await asyncio.sleep(0.35)
+        return _json({"error": "Incorrect password."}, status=401)
+    _login_failures.pop(remote, None)
+    token = auth.issue_session(master)
+    return _json({"token": token, "user_id": master.get("user_id")})
+
+
 async def handle_health(request):
     return _json({"ok": True, "service": "ytmusic-bot"})
 
 
 async def handle_me(request):
     bot = request.app["bot"]
-    user_id = request["user_id"]
-    user = None
-    try:
-        user = bot.get_user(user_id)
-    except Exception:
-        pass
+    principal = request["user"]
     return _json({
-        "user_id": user_id,
-        "display_name": (getattr(user, "display_name", None)
-                         or getattr(user, "name", None)),
+        "user_id": principal.get("user_id"),
+        "display_name": principal_display(bot, principal),
+        "kind": principal.get("kind"),
     })
 
 
 async def handle_state(request):
     bot = request.app["bot"]
     state = await build_state(bot)
-    return _json(state_for_user(state, bot, request["user_id"]))
+    return _json(state_for_user(state, bot, request["user"]))
 
 
 async def handle_ws(request):
     bot = request.app["bot"]
     hub = request.app["hub"]
-    user_id = request["user_id"]
+    principal = request["user"]
     ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
     await ws.prepare(request)
-    hub.clients[ws] = user_id
+    hub.clients[ws] = principal
     try:
         state = await build_state(bot)
         await ws.send_str(json.dumps({
             "type": "state",
-            "state": state_for_user(state, bot, user_id),
+            "state": state_for_user(state, bot, principal),
         }))
         async for message in ws:
             if message.type == web.WSMsgType.TEXT:
@@ -310,15 +349,17 @@ async def handle_spa(request):
     return web.FileResponse(target, headers=headers)
 
 
-def create_app(bot, tokens):
+def create_app(bot, tokens, master):
     app = web.Application(middlewares=[auth_middleware], client_max_size=MAX_BODY_BYTES)
     app["bot"] = bot
     app["tokens"] = tokens
+    app["master"] = master
     app["client_dir"] = CLIENT_DIR
     hub = Hub(bot, tokens)
     app["hub"] = hub
 
     app.router.add_get("/api/health", handle_health)
+    app.router.add_post("/api/login", handle_login)
     app.router.add_get("/api/me", handle_me)
     app.router.add_get("/api/state", handle_state)
     app.router.add_get("/api/ws", handle_ws)
@@ -334,12 +375,15 @@ _runtime = {"runner": None, "hub": None}
 
 
 async def start(bot):
-    """Start the API server on the bot's event loop.  No-op without tokens."""
+    """Start the API server on the bot's event loop.  No-op without auth."""
     tokens = auth.parse_tokens()
-    if not tokens:
-        print("[api] API_TOKENS is not set; local API disabled")
+    master = auth.parse_master()
+    if not tokens and master is None:
+        print("[api] neither API_TOKENS nor API_MASTER_PASSWORD is set; local API disabled")
         return False
-    app = create_app(bot, tokens)
+    if master is not None and len(master["password"]) < 8:
+        print("[api] warning: API_MASTER_PASSWORD is shorter than 8 characters")
+    app = create_app(bot, tokens, master)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, API_HOST, API_PORT)

@@ -1,6 +1,13 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { ApiClient, ApiError, defaultServerUrl, saveConfig, type ClientConfig } from '../api';
+import {
+  ApiClient,
+  ApiError,
+  defaultServerUrl,
+  loginWithPassword,
+  saveConfig,
+  type ClientConfig,
+} from '../api';
 import { LogoMark } from './Icons';
 
 interface Props {
@@ -35,6 +42,31 @@ export function Login({ notice, onConnect }: Props) {
     setBusy(true);
     setError(null);
     const serverUrl = normalizeServer(serverInput);
+
+    // Try the master password first; it returns a signed session token.
+    let loginStatus: number | null = null;
+    try {
+      const session = await loginWithPassword(serverUrl, trimmedToken);
+      const config = { serverUrl, token: session.token };
+      saveConfig(config);
+      onConnect(config);
+      return;
+    } catch (err) {
+      loginStatus = err instanceof ApiError ? err.status : -1;
+    }
+
+    if (loginStatus === 0) {
+      setError('Could not reach the server. Check the address and that the bot is running.');
+      setBusy(false);
+      return;
+    }
+    if (loginStatus === 429) {
+      setError('Too many attempts. Try again later.');
+      setBusy(false);
+      return;
+    }
+
+    // Otherwise treat the input as a personal access token from API_TOKENS.
     try {
       const client = new ApiClient({ serverUrl, token: trimmedToken });
       await client.request('/api/me');
@@ -44,7 +76,11 @@ export function Login({ notice, onConnect }: Props) {
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
-          setError('That token was not accepted. Check API_TOKENS in the bot config.');
+          setError(
+            loginStatus === 404
+              ? 'That access token was not accepted.'
+              : 'Incorrect password or access token.',
+          );
         } else if (err.status === 0) {
           setError('Could not reach the server. Check the address and that the bot is running.');
         } else {
@@ -71,12 +107,12 @@ export function Login({ notice, onConnect }: Props) {
         {notice && <div className="login-notice">{notice}</div>}
 
         <label className="field">
-          <span>Access token</span>
+          <span>Password or access token</span>
           <input
             type="password"
             value={token}
             onChange={(event) => setToken(event.target.value)}
-            placeholder="Paste your API token"
+            placeholder="Master password or personal token"
             autoComplete="current-password"
             autoFocus
           />
@@ -114,8 +150,9 @@ export function Login({ notice, onConnect }: Props) {
         </button>
 
         <p className="login-help">
-          Tokens are configured on the bot host with <code>API_TOKENS</code> in
-          <code> .env</code>, in the form <code>discord_user_id:token</code>.
+          Use the shared master password from <code>API_MASTER_PASSWORD</code>,
+          or a personal token from <code>API_TOKENS</code> in
+          <code> .env</code> (<code>discord_user_id:token</code>).
         </p>
       </form>
     </div>

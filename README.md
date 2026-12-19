@@ -81,7 +81,10 @@ npm install
 npm run build
 cd ..
 
-# 2. Add one or more tokens to .env (discord_user_id:token)
+# 2. Configure login in .env — either a shared master password:
+# API_MASTER_PASSWORD=choose-a-long-password
+# API_MASTER_USER_ID=123456789012345678   # optional, for requester attribution
+# ...or per-user tokens (discord_user_id:token), or both:
 # API_TOKENS=123456789012345678:long-random-token
 # API_HOST=127.0.0.1
 # API_PORT=8765
@@ -91,7 +94,7 @@ python main.py
 ```
 
 Open `http://127.0.0.1:8765` (or the machine's Tailscale address) and sign in
-with a token. For phones/desktop PWA installs, serve it over HTTPS on the
+with the master password or a personal access token. For phones/desktop PWA installs, serve it over HTTPS on the
 tailnet:
 
 ```bash
@@ -99,8 +102,8 @@ tailscale serve --bg https / http://127.0.0.1:8765
 # then open https://<machine>.<tailnet>.ts.net
 ```
 
-If `API_TOKENS` is empty, the API stays disabled and the bot behaves exactly as
-before. Requests are rejected when the bot is not in a voice channel; join a
+If neither `API_MASTER_PASSWORD` nor `API_TOKENS` is set, the API stays disabled
+and the bot behaves exactly as before. Requests are rejected when the bot is not in a voice channel; join a
 call from Discord with `/join` first. The app's lyrics setting is stored in
 `data/api_state.json` and never changes the Discord panel's lyrics toggle.
 
@@ -132,7 +135,10 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | `BOT_DATA_DIR` | `data` | Runtime data directory; absolute or relative to the repository root |
 | `API_HOST` | `127.0.0.1` | Local app API bind address |
 | `API_PORT` | `8765` | Local app API port |
-| `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs; unset disables the API |
+| `API_MASTER_PASSWORD` | — | Shared password for app login; set this or `API_TOKENS` to enable the API |
+| `API_MASTER_USER_ID` | — | Optional Discord user ID used as requester for master-password sessions |
+| `API_SESSION_DAYS` | `30` | Lifetime of a master-password session token |
+| `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs (alternative to the master password) |
 | `API_CLIENT_DIR` | `client/dist` | Built client directory served by the bot |
 
 ### Queue and downloads
