@@ -1,0 +1,89 @@
+# Local API
+
+The bot can expose a small HTTP + WebSocket API for the bundled client
+(`client/`). It runs inside the bot process on the same asyncio loop, so it
+shares the queue, player and download state with the Discord commands.
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_HOST` | `127.0.0.1` | Interface to bind. Keep loopback behind `tailscale serve`, or use the host's Tailscale IP. |
+| `API_PORT` | `8765` | TCP port. |
+| `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs. If unset, the API does not start. |
+| `API_CLIENT_DIR` | `client/dist` | Built client files to serve. |
+
+Each token maps to a Discord user ID, which is used as the requester for
+songs queued from the app (so requester pings and attribution still work).
+
+## Authentication
+
+Every `/api/*` route except `/api/health` requires the token:
+
+- REST: `Authorization: Bearer <token>`
+- WebSocket: `/api/ws?token=<token>`
+
+## Pages
+
+The server serves `client/dist` at `/` with a SPA fallback. If the directory is
+missing, `/` returns a short plain-text message with the build command.
+
+## REST endpoints
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| GET | `/api/health` | — | Unauthenticated liveness check |
+| GET | `/api/me` | — | Current user ID / display name |
+| GET | `/api/state` | — | Full state snapshot |
+| POST | `/api/play` | `{query}` | Search, queue a song/URL/playlist, or return a search prompt |
+| POST | `/api/pause` | — | Pause playback |
+| POST | `/api/resume` | — | Resume playback |
+| POST | `/api/toggle` | — | Pause/resume, or start the queue if idle |
+| POST | `/api/skip` | — | Next song |
+| POST | `/api/previous` | — | Previous song |
+| POST | `/api/top` | — | Jump to first queue song |
+| POST | `/api/bottom` | — | Jump to last queue song |
+| POST | `/api/seek` | `{delta}` or `{position}` | Relative or absolute seek in seconds |
+| POST | `/api/loop` | `{}` or `{mode: 0\|1\|2}` | Cycle or set loop mode (off / playlist / single) |
+| POST | `/api/lyrics` | `{}` or `{enabled: bool}` | Toggle the app's own lyrics feed |
+| POST | `/api/queue/play` | `{number}` | Play the queue song with that displayed number |
+| POST | `/api/queue/remove` | `{number?, last?}` | Remove one song, a range, or the current song |
+| POST | `/api/queue/move` | `{number, to_number}` | Reorder a queued song (app-only action) |
+| POST | `/api/queue/clear` | — | Clear the queue and cancel pending downloads |
+| POST | `/api/prompts/{id}` | `{index}` | Answer a search / geo-block prompt |
+| DELETE | `/api/prompts/{id}` | — | Cancel a prompt |
+
+Errors are JSON `{ "error": "message" }` with an appropriate status code
+(`401` unauthorized, `409` not in a voice channel, `400` validation, etc.).
+
+## WebSocket state stream
+
+`GET /api/ws?token=…` sends `{"type": "state", "state": {...}}` on connect and
+whenever the snapshot changes while playback is active, plus
+`{"type": "notice", "message": "...", "level": "info|error"}` for async
+notifications. Clients may send `"ping"` (answered with `{"type":"pong"}`) or
+`"refresh"` (forces a state push).
+
+Key state fields:
+
+- `status`: `playing` | `paused` | `idle`; `voice`: connected channel or `null`
+- `current`: current song (with `song_cover`), `elapsed`, `duration`, `progress`
+- `queue`: `items` (with `number`, `index`, `current`, requester, cover),
+  `page_size`, `total`
+- `loop_mode`, `lyrics_enabled`
+- `lyrics`: app-only lyrics feed: `enabled`, `status`
+  (`off|loading|ready|instrumental|unavailable|error`), `offset`, and `lines`
+  where each line has `time`, `text`, optional `romaji`, and `words`
+  (`{text, start, end}`) for word-by-word highlighting
+- `downloads`: pending count and active playlist batches
+- `prompts`: pending search / geo-block choice prompts with options and expiry
+
+The app's lyrics state is separate from the Discord panel's `📜` toggle; turning
+lyrics on or off in the app never affects the bot's Discord panel, and the app
+preference is stored in `data/api_state.json`.
+
+## Voice behaviour
+
+The API intentionally does not join voice channels. If the bot is not in a
+call, actions such as `/api/play` return `409` and the client shows a "not in a
+call" state with playback disabled. Use Discord's `/join` first.

@@ -22,3 +22,8 @@ data/*
 # Editors / OS
 .DS_Store
 *.swp
+
+# Client build output / dependencies
+client/node_modules/
+client/dist/
+*.tsbuildinfo

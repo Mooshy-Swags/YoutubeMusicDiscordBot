@@ -597,10 +597,8 @@ async def _try_flush():
             number = songs_played + len(songs_queue) + 1
             if entry["song_id"] in _trash_songs:
                 untrash_song(entry["song_id"])
-            # Cover art is only shown in the download embed, so don't keep the
-            # URL in the queue or the on-disk cache afterwards.
+            # Keep the cover URL in the queue so the local app can show art.
             display = dict(info)
-            display["song_cover"] = info.pop("song_cover", None)
             if batch is not None:
                 batch["latest"] = {"song": display, "number": number}
             songs_queue.append(info)
@@ -982,6 +980,33 @@ def remove_songs(start, end):
         if song is not None:
             removed.append(song)
     return removed
+
+
+def move_song(index, target):
+    """Move a queued song to a new position, keeping the current track stable.
+
+    Both indices are zero-based positions in ``songs_queue``.
+    """
+    global current_song
+    total = len(songs_queue)
+    if total == 0 or index == target:
+        return False
+    if not (0 <= index < total) or not (0 <= target < total):
+        return False
+    if total != len(id_queue):
+        return False
+    song = songs_queue.pop(index)
+    song_id = id_queue.pop(index)
+    songs_queue.insert(target, song)
+    id_queue.insert(target, song_id)
+    if current_song == index:
+        current_song = target
+    elif index < current_song <= target:
+        current_song -= 1
+    elif target <= current_song < index:
+        current_song += 1
+    save_cache()
+    return True
 
 def clear_pending():
     """Cancel songs that have not finished downloading yet."""

@@ -5,12 +5,13 @@ import time
 import discord
 
 from . import lyrics as lyrics_lib
-from . import music, song_management
+from . import music, prompts, song_management
 from .config import env_float, env_int, env_str
 from .controls import ControlView, QueueView, SearchView
 from .paths import PLAYER_STATE as _PLAYER_STATE_PATH
 
 channel = None
+_bot = None
 last_user_id = None
 seek_previous = False
 seek_next = False
@@ -113,6 +114,28 @@ def load_state():
     enabled = data.get("lyrics_enabled")
     if isinstance(enabled, bool):
         lyrics_enabled = enabled
+
+
+def set_bot(bot):
+    """Remember the Discord client so API actions can find its voice clients."""
+    global _bot
+    _bot = bot
+
+
+def find_voice_client(bot=None):
+    """Return the first connected voice client, with or without a text panel."""
+    bot = bot or _bot
+    guild = getattr(channel, "guild", None)
+    if guild is not None:
+        vc = getattr(guild, "voice_client", None)
+        if vc is not None:
+            return vc
+    if bot is not None:
+        for candidate in getattr(bot, "guilds", []):
+            vc = getattr(candidate, "voice_client", None)
+            if vc is not None:
+                return vc
+    return None
 
 
 def set_channel(new_channel):
@@ -431,6 +454,12 @@ def format_time(seconds):
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
 
+
+def elapsed():
+    """Public accessor for the current playback position in seconds."""
+    return _elapsed()
+
+
 def _voice_is_active():
     guild = getattr(channel, "guild", None)
     vc = getattr(guild, "voice_client", None)
@@ -450,18 +479,23 @@ def build_panel_embed():
         return None
     name = song.get("song_name") or "Unknown title"
     artist = song.get("song_artist") or "Unknown artist"
+    cover = song.get("song_cover")
     if not _voice_is_active():
         embed = discord.Embed(
             title="Nothing currently playing",
             description=f"Next: **{name}** — {artist}",
             color=discord.Color.blurple(),
         )
+        if cover:
+            embed.set_thumbnail(url=cover)
         return embed
     embed = discord.Embed(
         title="Currently playing",
         description=f"**{name}** — {artist}",
         color=discord.Color.green(),
     )
+    if cover:
+        embed.set_thumbnail(url=cover)
     progress = build_progress_line()
     if progress:
         embed.add_field(name="Progress", value=progress, inline=False)
@@ -1301,8 +1335,6 @@ async def _announce(announcements, failures):
 
 async def _prompt_playlist_replacement(song, batch_id=None):
     """Ask for a geo-block replacement and return the selected option."""
-    if channel is None:
-        return None
     try:
         alternatives = await song_management.find_alternatives(song)
     except Exception as e:
@@ -1315,35 +1347,44 @@ async def _prompt_playlist_replacement(song, batch_id=None):
         return None
     query = alternatives.get("query") or ""
     requester_id = song.get("requester_id") or last_user_id
-    embed = build_search_embed(query, options)
-    if requester_id:
-        embed.description = f"<@{requester_id}>\n{embed.description}"
-    embed.set_footer(
-        text=(
-            "That video is geo-blocked — auto-selecting the first result "
-            f"in {PLAYLIST_GEO_TIMEOUT}s."
-        )
-    )
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-    view = SearchView(
-        options,
+    prompt = prompts.create(
+        "geo",
         query,
-        requester_id,
+        options,
+        requester_id=requester_id,
         timeout=PLAYLIST_GEO_TIMEOUT,
-        auto_pick_on_timeout=True,
-        selection_future=future,
+        auto_pick=True,
+        source="playlist",
     )
-    try:
-        message = await channel.send(
-            embed=embed,
-            view=view,
-            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+    future = prompt.future
+
+    if channel is not None:
+        embed = build_search_embed(query, options)
+        if requester_id:
+            embed.description = f"<@{requester_id}>\n{embed.description}"
+        embed.set_footer(
+            text=(
+                "That video is geo-blocked — auto-selecting the first result "
+                f"in {PLAYLIST_GEO_TIMEOUT}s."
+            )
         )
-    except Exception as e:
-        print(f"[player] playlist alternative prompt failed: {e!r}")
-        return None
-    view.message = message
+        view = SearchView(
+            options,
+            query,
+            requester_id,
+            timeout=PLAYLIST_GEO_TIMEOUT,
+            auto_pick_on_timeout=False,
+            selection_future=future,
+        )
+        try:
+            message = await channel.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+            )
+            view.message = message
+        except Exception as e:
+            print(f"[player] playlist alternative prompt failed: {e!r}")
     return await future
 
 
@@ -1386,12 +1427,10 @@ async def _offer_alternatives(song):
 
 
 async def on_songs_flushed(announcements, failures, generation=None):
-    if channel is None:
-        return
     if generation is not None and generation != song_management.queue_generation:
         # The queue was cleared after this flush was scheduled.
         return
-    vc = channel.guild.voice_client
+    vc = find_voice_client()
     announced = bool(announcements or failures)
     try:
         if announced:
@@ -1399,13 +1438,13 @@ async def on_songs_flushed(announcements, failures, generation=None):
                 item for item in announcements
                 if item[0].get("song_id") in song_management.id_queue
             ]
-            if still_queued or failures:
+            if channel is not None and (still_queued or failures):
                 _queue_announcement(still_queued, failures)
             if lyrics_enabled and still_queued:
                 _schedule_lyrics_prefetch([item[0] for item in still_queued])
         if vc is not None and not (vc.is_playing() or vc.is_paused()):
             await start_playback(vc)
-        if vc is not None:
+        if channel is not None and vc is not None:
             await refresh_panel()
         await _render_download()
         schedule_panel_repost()

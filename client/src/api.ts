@@ -1,0 +1,172 @@
+import type { State } from './types';
+
+export interface ClientConfig {
+  serverUrl: string;
+  token: string;
+}
+
+const STORAGE_KEY = 'ytm.remote.config';
+
+export function defaultServerUrl(): string {
+  if (typeof window === 'undefined') return '';
+  return window.location.origin;
+}
+
+export function loadConfig(): ClientConfig | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Partial<ClientConfig>;
+    if (typeof data.serverUrl !== 'string' || typeof data.token !== 'string') {
+      return null;
+    }
+    if (!data.serverUrl || !data.token) return null;
+    return { serverUrl: data.serverUrl, token: data.token };
+  } catch {
+    return null;
+  }
+}
+
+export function saveConfig(config: ClientConfig) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Storage may be unavailable (private mode); the session still works.
+  }
+}
+
+export function clearConfig() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function normalizeBase(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+export class ApiClient {
+  readonly baseUrl: string;
+  readonly token: string;
+
+  constructor(config: ClientConfig) {
+    this.baseUrl = normalizeBase(config.serverUrl);
+    this.token = config.token;
+  }
+
+  async request<T>(
+    path: string,
+    options: { method?: string; body?: unknown } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.token}`,
+    };
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body:
+          options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        cache: 'no-store',
+      });
+    } catch {
+      throw new ApiError('Could not reach the server.', 0);
+    }
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      const message =
+        typeof data === 'object' && data !== null && 'error' in data
+          ? String((data as { error: unknown }).error)
+          : `Request failed (${response.status}).`;
+      throw new ApiError(message, response.status);
+    }
+    return data as T;
+  }
+
+  wsUrl(): string {
+    const base = this.baseUrl || window.location.origin;
+    const url = new URL(base);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.pathname = '/api/ws';
+    url.search = `?token=${encodeURIComponent(this.token)}`;
+    return url.toString();
+  }
+}
+
+export const api = {
+  me: (client: ApiClient) =>
+    client.request<{ user_id: number; display_name: string | null }>('/api/me'),
+  state: (client: ApiClient) => client.request<State>('/api/state'),
+  play: (client: ApiClient, query: string) =>
+    client.request<{ status: string }>('/api/play', {
+      method: 'POST',
+      body: { query },
+    }),
+  pause: (client: ApiClient) =>
+    client.request('/api/pause', { method: 'POST' }),
+  resume: (client: ApiClient) =>
+    client.request('/api/resume', { method: 'POST' }),
+  toggle: (client: ApiClient) =>
+    client.request('/api/toggle', { method: 'POST' }),
+  skip: (client: ApiClient) => client.request('/api/skip', { method: 'POST' }),
+  previous: (client: ApiClient) =>
+    client.request('/api/previous', { method: 'POST' }),
+  top: (client: ApiClient) => client.request('/api/top', { method: 'POST' }),
+  bottom: (client: ApiClient) =>
+    client.request('/api/bottom', { method: 'POST' }),
+  seek: (client: ApiClient, body: { position?: number; delta?: number }) =>
+    client.request('/api/seek', { method: 'POST', body }),
+  setLoop: (client: ApiClient, mode?: number) =>
+    client.request<{ loop_mode: number }>('/api/loop', {
+      method: 'POST',
+      body: mode === undefined ? {} : { mode },
+    }),
+  setLyrics: (client: ApiClient, enabled?: boolean) =>
+    client.request<{ lyrics_enabled: boolean }>('/api/lyrics', {
+      method: 'POST',
+      body: enabled === undefined ? {} : { enabled },
+    }),
+  queuePlay: (client: ApiClient, number: number) =>
+    client.request('/api/queue/play', { method: 'POST', body: { number } }),
+  queueRemove: (client: ApiClient, number?: number, last?: number) =>
+    client.request('/api/queue/remove', {
+      method: 'POST',
+      body: { number, last },
+    }),
+  queueMove: (client: ApiClient, number: number, toNumber: number) =>
+    client.request('/api/queue/move', {
+      method: 'POST',
+      body: { number, to_number: toNumber },
+    }),
+  queueClear: (client: ApiClient) =>
+    client.request('/api/queue/clear', { method: 'POST' }),
+  answerPrompt: (client: ApiClient, promptId: string, index: number) =>
+    client.request(`/api/prompts/${encodeURIComponent(promptId)}`, {
+      method: 'POST',
+      body: { index },
+    }),
+  cancelPrompt: (client: ApiClient, promptId: string) =>
+    client.request(`/api/prompts/${encodeURIComponent(promptId)}`, {
+      method: 'DELETE',
+    }),
+};

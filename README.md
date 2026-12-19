@@ -23,10 +23,16 @@ cp .env.example .env
 ## Run
 
 ```bash
+./run.sh
+# or, inside an activated virtualenv:
 python main.py
 # or
 python -m ytmusic_bot
 ```
+
+`./run.sh` creates/updates `.venv` from `requirements.txt`, rebuilds the web
+client when its sources changed (if Node/npm are installed), and starts the
+bot in the foreground. Pass `--no-build` to skip the client build.
 
 Start the bot from the repository root. Runtime paths are resolved from the
 repository directory, not the current working directory.
@@ -59,6 +65,60 @@ into the data directory automatically on startup.
 - `/refreshlyrics` — force a fresh LRCLIB lookup for every song in the queue, with a private progress bar
 - `/join`, `/reloadcommands`
 
+## Local app (web / PWA)
+
+The bot can also serve a built-in responsive control app on the tailnet. It
+shares the same queue and player state as Discord and adds a few app-only
+features (queue reordering, full-screen cover art, and a word-by-word live
+lyrics feed that is independent of the Discord `📜` toggle).
+
+### Setup
+
+```bash
+# 1. Build the client
+cd client
+npm install
+npm run build
+cd ..
+
+# 2. Add one or more tokens to .env (discord_user_id:token)
+# API_TOKENS=123456789012345678:long-random-token
+# API_HOST=127.0.0.1
+# API_PORT=8765
+
+# 3. Start the bot as usual
+python main.py
+```
+
+Open `http://127.0.0.1:8765` (or the machine's Tailscale address) and sign in
+with a token. For phones/desktop PWA installs, serve it over HTTPS on the
+tailnet:
+
+```bash
+tailscale serve --bg https / http://127.0.0.1:8765
+# then open https://<machine>.<tailnet>.ts.net
+```
+
+If `API_TOKENS` is empty, the API stays disabled and the bot behaves exactly as
+before. Requests are rejected when the bot is not in a voice channel; join a
+call from Discord with `/join` first. The app's lyrics setting is stored in
+`data/api_state.json` and never changes the Discord panel's lyrics toggle.
+
+### Client features
+
+- Responsive layout for phones, tablets, desktop windows and landscape/short
+  displays (container queries, safe-area insets, installable PWA manifest).
+- Now playing with cover art, seek slider, transport, top/bottom jump, loop and
+  lyrics controls.
+- Full scrollable lyrics feed with auto-scroll, tap-a-line to seek, romaji
+  lines and word-by-word highlighting.
+- Queue with drag-and-drop or arrow reordering, per-song play/remove, paging,
+  clear-queue confirmation and playlist download progress.
+- Search/queue box plus dialogs for search results and geo-block alternatives.
+
+Development: run `npm run dev` in `client/` (Vite proxies `/api` to
+`http://127.0.0.1:8765`). API details live in [docs/api.md](docs/api.md).
+
 ## Configuration
 
 All settings can be set in `.env` (copy `.env.example`) or the process
@@ -70,6 +130,10 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 |---|---|---|
 | `DISCORD_TOKEN` | — | Discord bot token (required) |
 | `BOT_DATA_DIR` | `data` | Runtime data directory; absolute or relative to the repository root |
+| `API_HOST` | `127.0.0.1` | Local app API bind address |
+| `API_PORT` | `8765` | Local app API port |
+| `API_TOKENS` | — | Comma-separated `discord_user_id:token` pairs; unset disables the API |
+| `API_CLIENT_DIR` | `client/dist` | Built client directory served by the bot |
 
 ### Queue and downloads
 

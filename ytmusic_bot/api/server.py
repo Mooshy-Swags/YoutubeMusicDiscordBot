@@ -1,0 +1,386 @@
+"""aiohttp server exposing the bot's queue and controls to the local app."""
+
+import asyncio
+import json
+import mimetypes
+from pathlib import Path
+
+from aiohttp import web
+
+from .. import paths, prompts
+from ..config import env_int, env_str
+from . import actions, auth, events
+from .actions import ActionError
+from .state import build_state, state_for_user
+
+API_HOST = env_str("API_HOST", "127.0.0.1")
+API_PORT = env_int("API_PORT", 8765, 1, 65535)
+
+_client_setting = env_str("API_CLIENT_DIR", "client/dist")
+CLIENT_DIR = Path(_client_setting).expanduser()
+if not CLIENT_DIR.is_absolute():
+    CLIENT_DIR = paths.REPO_ROOT / CLIENT_DIR
+CLIENT_DIR = CLIENT_DIR.resolve()
+
+NO_STORE = {"Cache-Control": "no-store"}
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+MAX_BODY_BYTES = 16 * 1024
+
+
+async def _json_body(request):
+    if request.content_length is not None and request.content_length > MAX_BODY_BYTES:
+        raise ActionError("Request body is too large.", status=413)
+    if not request.can_read_body:
+        return {}
+    raw = await request.read()
+    if len(raw) > MAX_BODY_BYTES:
+        raise ActionError("Request body is too large.", status=413)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ActionError("Invalid JSON body.")
+    if not isinstance(data, dict):
+        raise ActionError("JSON body must be an object.")
+    return data
+
+
+class Hub:
+    """Tracks WebSocket clients and broadcasts state snapshots/notices."""
+
+    def __init__(self, bot, tokens):
+        self.bot = bot
+        self.tokens = tokens
+        self.clients = {}
+        self.task = None
+        self._wake = asyncio.Event()
+        self._last_payload = None
+        self._send_tasks = set()
+
+    def notify(self):
+        self._wake.set()
+
+    def _spawn_send(self, ws, payload):
+        async def _send():
+            try:
+                await ws.send_str(payload)
+            except Exception:
+                self.clients.pop(ws, None)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(_send())
+        self._send_tasks.add(task)
+        task.add_done_callback(self._send_tasks.discard)
+
+    def send_notice(self, message, level="info"):
+        payload = json.dumps({
+            "type": "notice",
+            "message": message,
+            "level": level,
+        })
+        for ws in list(self.clients):
+            self._spawn_send(ws, payload)
+
+    async def broadcast_state(self, force=False):
+        if not self.clients:
+            return
+        try:
+            state = await build_state(self.bot)
+        except Exception as exc:
+            print(f"[api] state build failed: {exc!r}")
+            return
+        payload = json.dumps({"type": "state", "state": state})
+        if not force and payload == self._last_payload:
+            return
+        self._last_payload = payload
+        for ws in list(self.clients):
+            self._spawn_send(ws, payload)
+
+    async def run(self):
+        while True:
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+            await self.broadcast_state()
+
+
+@web.middleware
+async def auth_middleware(request, handler):
+    tokens = request.app["tokens"]
+    path = request.path
+    if path == "/api/health" or not path.startswith("/api"):
+        request["user_id"] = None
+        return await handler(request)
+    user_id = auth.authenticate(request, tokens)
+    if user_id is None:
+        return web.json_response(
+            {"error": "Unauthorized."}, status=401, headers=NO_STORE
+        )
+    request["user_id"] = user_id
+    return await handler(request)
+
+
+def _json(data, status=200):
+    return web.json_response(data, status=status, headers=NO_STORE)
+
+
+def _action_routes():
+    def play(request, bot, body):
+        return actions.play(bot, body.get("query"), request["user_id"])
+
+    def seek(request, bot, body):
+        return actions.seek(bot, delta=body.get("delta"), position=body.get("position"))
+
+    def loop(request, bot, body):
+        return actions.set_loop(body.get("mode"))
+
+    def lyrics(request, bot, body):
+        return actions.set_lyrics(body.get("enabled"))
+
+    def queue_play(request, bot, body):
+        return actions.queue_play(bot, body.get("number"))
+
+    def queue_remove(request, bot, body):
+        return actions.queue_remove(
+            bot, number=body.get("number"), last=body.get("last")
+        )
+
+    def queue_move(request, bot, body):
+        return actions.queue_move(
+            bot, number=body.get("number"), to_number=body.get("to_number")
+        )
+
+    return {
+        "/api/play": play,
+        "/api/pause": lambda request, bot, body: actions.pause(bot),
+        "/api/resume": lambda request, bot, body: actions.resume(bot),
+        "/api/toggle": lambda request, bot, body: actions.toggle_playback(bot),
+        "/api/skip": lambda request, bot, body: actions.skip(bot),
+        "/api/previous": lambda request, bot, body: actions.previous(bot),
+        "/api/top": lambda request, bot, body: actions.top(bot),
+        "/api/bottom": lambda request, bot, body: actions.bottom(bot),
+        "/api/seek": seek,
+        "/api/loop": loop,
+        "/api/lyrics": lyrics,
+        "/api/queue/play": queue_play,
+        "/api/queue/remove": queue_remove,
+        "/api/queue/move": queue_move,
+        "/api/queue/clear": lambda request, bot, body: actions.queue_clear(bot),
+    }
+
+
+def _wrap_action(action):
+    async def handler(request):
+        bot = request.app["bot"]
+        try:
+            body = await _json_body(request)
+            result = await action(request, bot, body)
+        except ActionError as exc:
+            events.notify_state()
+            return _json({"error": exc.message}, status=exc.status)
+        except Exception as exc:
+            print(f"[api] {request.method} {request.path} failed: {exc!r}")
+            return _json({"error": "Internal error."}, status=500)
+        events.notify_state()
+        return _json(result or {"ok": True})
+
+    return handler
+
+
+async def handle_health(request):
+    return _json({"ok": True, "service": "ytmusic-bot"})
+
+
+async def handle_me(request):
+    bot = request.app["bot"]
+    user_id = request["user_id"]
+    user = None
+    try:
+        user = bot.get_user(user_id)
+    except Exception:
+        pass
+    return _json({
+        "user_id": user_id,
+        "display_name": (getattr(user, "display_name", None)
+                         or getattr(user, "name", None)),
+    })
+
+
+async def handle_state(request):
+    bot = request.app["bot"]
+    state = await build_state(bot)
+    return _json(state_for_user(state, bot, request["user_id"]))
+
+
+async def handle_ws(request):
+    bot = request.app["bot"]
+    hub = request.app["hub"]
+    user_id = request["user_id"]
+    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
+    await ws.prepare(request)
+    hub.clients[ws] = user_id
+    try:
+        state = await build_state(bot)
+        await ws.send_str(json.dumps({
+            "type": "state",
+            "state": state_for_user(state, bot, user_id),
+        }))
+        async for message in ws:
+            if message.type == web.WSMsgType.TEXT:
+                if message.data == "ping":
+                    await ws.send_str('{"type":"pong"}')
+                elif message.data == "refresh":
+                    hub.notify()
+            elif message.type == web.WSMsgType.ERROR:
+                break
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[api] websocket error: {exc!r}")
+    finally:
+        hub.clients.pop(ws, None)
+    return ws
+
+
+async def handle_answer_prompt(request):
+    prompt_id = request.match_info["prompt_id"]
+    try:
+        body = await _json_body(request)
+    except ActionError as exc:
+        return _json({"error": exc.message}, status=exc.status)
+    ok, error = prompts.answer(prompt_id, body.get("index"))
+    if not ok:
+        status = 400 if "Invalid" in (error or "") else 404
+        return _json({"error": error}, status=status)
+    events.notify_state()
+    return _json({"ok": True})
+
+
+async def handle_cancel_prompt(request):
+    prompt_id = request.match_info["prompt_id"]
+    if not prompts.cancel(prompt_id):
+        return _json({"error": "That prompt has expired or was already answered."}, status=404)
+    events.notify_state()
+    return _json({"ok": True})
+
+
+async def handle_spa(request):
+    rel = request.match_info.get("tail", "")
+    if rel == "api" or rel.startswith("api/"):
+        return _json({"error": "Not found."}, status=404)
+    client_dir = request.app["client_dir"]
+    if not client_dir.is_dir():
+        return web.Response(
+            status=503,
+            content_type="text/plain",
+            text=(
+                "The web client has not been built yet. Run:\n"
+                "  cd client && npm install && npm run build\n"
+                "or use the Vite dev server with `npm run dev`.\n"
+            ),
+            headers=NO_STORE,
+        )
+    target = None
+    if rel:
+        candidate = (client_dir / rel).resolve()
+        try:
+            candidate.relative_to(client_dir)
+            if candidate.is_file():
+                target = candidate
+        except ValueError:
+            target = None
+    if target is None:
+        target = client_dir / "index.html"
+    if not target.is_file():
+        return web.Response(status=404, text="Not found.", headers=NO_STORE)
+    headers = {}
+    if target.name == "index.html" or target.name == "sw.js":
+        headers["Cache-Control"] = "no-cache"
+    elif "assets" in target.parts:
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return web.FileResponse(target, headers=headers)
+
+
+def create_app(bot, tokens):
+    app = web.Application(middlewares=[auth_middleware], client_max_size=MAX_BODY_BYTES)
+    app["bot"] = bot
+    app["tokens"] = tokens
+    app["client_dir"] = CLIENT_DIR
+    hub = Hub(bot, tokens)
+    app["hub"] = hub
+
+    app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/me", handle_me)
+    app.router.add_get("/api/state", handle_state)
+    app.router.add_get("/api/ws", handle_ws)
+    for path, action in _action_routes().items():
+        app.router.add_post(path, _wrap_action(action))
+    app.router.add_post("/api/prompts/{prompt_id}", handle_answer_prompt)
+    app.router.add_delete("/api/prompts/{prompt_id}", handle_cancel_prompt)
+    app.router.add_get("/{tail:.*}", handle_spa)
+    return app
+
+
+_runtime = {"runner": None, "hub": None}
+
+
+async def start(bot):
+    """Start the API server on the bot's event loop.  No-op without tokens."""
+    tokens = auth.parse_tokens()
+    if not tokens:
+        print("[api] API_TOKENS is not set; local API disabled")
+        return False
+    app = create_app(bot, tokens)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, API_HOST, API_PORT)
+    try:
+        await site.start()
+    except OSError as exc:
+        print(f"[api] could not listen on {API_HOST}:{API_PORT}: {exc}")
+        await runner.cleanup()
+        return False
+    hub = app["hub"]
+    hub.task = asyncio.create_task(hub.run())
+    _runtime["runner"] = runner
+    _runtime["hub"] = hub
+    prompts.set_change_hook(events.notify_state)
+    events.set_notifiers(hub.notify, hub.send_notice)
+    print(f"[api] listening on http://{API_HOST}:{API_PORT}")
+    return True
+
+
+async def stop():
+    hub = _runtime.get("hub")
+    if hub is not None:
+        if hub.task is not None:
+            hub.task.cancel()
+            try:
+                await hub.task
+            except (asyncio.CancelledError, Exception):
+                pass
+        for ws in list(hub.clients):
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        hub.clients.clear()
+    runner = _runtime.get("runner")
+    if runner is not None:
+        try:
+            await runner.cleanup()
+        except Exception:
+            pass
+    _runtime["runner"] = None
+    _runtime["hub"] = None
+    prompts.set_change_hook(None)
+    events.set_notifiers()

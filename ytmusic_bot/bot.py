@@ -7,7 +7,7 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from . import song_management, player, controls, lyrics
+from . import api, song_management, player, controls, lyrics
 from .config import env_str
 
 load_dotenv()
@@ -61,6 +61,7 @@ async def _ack_silently(interaction: discord.Interaction):
 
 @bot.event
 async def on_ready():
+    player.set_bot(bot)
     try:
         song_management.maybe_purge_trash()
     except Exception as e:
@@ -706,6 +707,30 @@ async def previous(interaction: discord.Interaction):
         return
     player.request_repost()
     await _ack_silently(interaction)
+
+async def _setup_hook():
+    player.set_bot(bot)
+    try:
+        await api.start(bot)
+    except Exception as e:
+        print(f"[api] failed to start local API: {e!r}")
+
+
+bot.setup_hook = _setup_hook
+
+_original_close = bot.close
+
+
+async def _close_with_api():
+    try:
+        await api.stop()
+    except Exception as e:
+        print(f"[api] shutdown failed: {e!r}")
+    await _original_close()
+
+
+bot.close = _close_with_api
+
 
 def run():
     try:
