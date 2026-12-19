@@ -63,6 +63,16 @@ def _search_prompt(requester_id, query, options, geo=False):
     return prompt
 
 
+async def _refresh_panel_in_place():
+    """Update the Discord panel/queue messages via edits, never a repost."""
+    if player.channel is None:
+        return
+    try:
+        await player.refresh_panel(in_place=True)
+    except Exception as exc:
+        print(f"[api] panel refresh failed: {exc!r}")
+
+
 async def _resolve_search_prompt(prompt, requester_id):
     option = await prompt.future
     if option is None:
@@ -86,7 +96,6 @@ async def _resolve_search_prompt(prompt, requester_id):
     vc = player.find_voice_client()
     if vc is not None and player.voice_client_connected(vc) \
             and not (vc.is_playing() or vc.is_paused()):
-        player.request_repost()
         await player.start_playback(vc)
     events.notify_state()
 
@@ -124,11 +133,9 @@ async def play(bot, query, requester_id):
         }
 
     if not (vc.is_playing() or vc.is_paused()):
-        player.request_repost()
         await player.start_playback(vc)
     else:
-        player.request_repost()
-        await player.refresh_panel()
+        await _refresh_panel_in_place()
     return {"status": "queued", "song": public_song(result)}
 
 
@@ -137,8 +144,7 @@ async def pause(bot):
     if vc.is_playing():
         vc.pause()
         player.mark_pause()
-        player.request_repost()
-        await player.refresh_panel()
+        await _refresh_panel_in_place()
         return {"status": "paused"}
     raise ActionError("Already paused or nothing playing.")
 
@@ -148,8 +154,7 @@ async def resume(bot):
     if vc.is_paused():
         vc.resume()
         player.mark_resume()
-        player.request_repost()
-        await player.refresh_panel()
+        await _refresh_panel_in_place()
         return {"status": "playing"}
     raise ActionError("Nothing was paused.")
 
@@ -168,7 +173,6 @@ async def toggle_playback(bot):
         if song_management.get_song() is None:
             if song_management.go_to_start() is None:
                 raise ActionError("The queue is empty.")
-        player.request_repost()
         await player.start_playback(vc, internal=True)
     finally:
         player.end_direct_transition()
@@ -186,7 +190,6 @@ async def skip(bot):
             song = song_management.move_next()
             if song is None:
                 raise ActionError("Nothing to skip.")
-            player.request_repost()
             await player.start_playback(vc, internal=True)
         finally:
             player.end_direct_transition()
@@ -195,7 +198,6 @@ async def skip(bot):
         vc.resume()
     if not player.begin_seek(vc, next=True):
         raise ActionError(TRANSITIONING)
-    player.request_repost()
     return {"status": "skipped"}
 
 
@@ -210,7 +212,6 @@ async def previous(bot):
             song = song_management.move_previous()
             if song is None:
                 raise ActionError("No previous song to go back to.")
-            player.request_repost()
             await player.start_playback(vc, internal=True)
         finally:
             player.end_direct_transition()
@@ -221,7 +222,6 @@ async def previous(bot):
         vc.resume()
     if not player.begin_seek(vc, previous=True):
         raise ActionError(TRANSITIONING)
-    player.request_repost()
     return {"status": "playing"}
 
 
@@ -232,7 +232,6 @@ async def _direct_jump(vc, move_fn, empty_message):
         song = move_fn()
         if song is None:
             raise ActionError(empty_message)
-        player.request_repost()
         await player.start_playback(vc, internal=True)
     finally:
         player.end_direct_transition()
@@ -249,7 +248,6 @@ async def top(bot):
         vc.resume()
     if not player.begin_seek(vc, start=True):
         raise ActionError(TRANSITIONING)
-    player.request_repost()
     return {"status": "playing"}
 
 
@@ -264,7 +262,6 @@ async def bottom(bot):
         vc.resume()
     if not player.begin_seek(vc, end=True):
         raise ActionError(TRANSITIONING)
-    player.request_repost()
     return {"status": "playing"}
 
 
@@ -281,7 +278,6 @@ async def seek(bot, delta=None, position=None):
             raise ActionError("Invalid seek amount.")
         if not player.request_relative_seek(vc, delta):
             raise ActionError(TRANSITIONING)
-        player.request_repost()
         return {"status": "seeking"}
     if position is None:
         raise ActionError("Provide a delta or position.")
@@ -303,7 +299,6 @@ async def seek(bot, delta=None, position=None):
         vc.resume()
     if not player.begin_seek(vc, position=position, paused=was_paused):
         raise ActionError(TRANSITIONING)
-    player.request_repost()
     return {"status": "seeking"}
 
 
@@ -320,8 +315,7 @@ async def set_loop(mode=None):
         player.loop_mode = mode
         player.save_state()
         state = mode
-    player.request_repost()
-    await player.refresh_panel()
+    await _refresh_panel_in_place()
     return {"loop_mode": state}
 
 
@@ -352,13 +346,11 @@ async def queue_play(bot, number):
             vc.resume()
         if not player.begin_seek(vc, target=target):
             raise ActionError(TRANSITIONING)
-        player.request_repost()
         return {"status": "playing"}
     if not player.begin_direct_transition():
         raise ActionError(TRANSITIONING)
     try:
         song_management.go_to(target)
-        player.request_repost()
         await player.start_playback(vc, internal=True)
     finally:
         player.end_direct_transition()
@@ -404,15 +396,13 @@ async def queue_remove(bot, number=None, last=None):
     if was_current and vc is not None and (vc.is_playing() or vc.is_paused()):
         if vc.is_paused():
             vc.resume()
-        player.request_repost()
         next_song = song_management.get_song()
         if next_song is not None:
             player.begin_seek(vc, target=song_management.current_song)
         else:
             player.begin_seek(vc)
     else:
-        player.request_repost()
-        await player.refresh_panel()
+        await _refresh_panel_in_place()
     return {"removed": len(removed)}
 
 
@@ -438,8 +428,7 @@ async def queue_move(bot, number, to_number):
         return {"moved": False}
     if not song_management.move_song(index, target):
         raise ActionError("Couldn't move that song.")
-    player.request_repost()
-    await player.refresh_panel()
+    await _refresh_panel_in_place()
     return {"moved": True}
 
 

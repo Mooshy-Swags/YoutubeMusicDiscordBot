@@ -678,12 +678,17 @@ async def start_playback(vc: discord.VoiceClient, offset=0.0, paused=False, *,
         _starting_playback = False
     return True
 
-async def refresh_panel(force=False):
+async def refresh_panel(force=False, in_place=False):
     global panel_message, queue_message, queue_page, _force_repost, _panel_reposting
     global _last_panel_signature
     async with refresh_lock:
-        force_repost = force or _force_repost
-        _force_repost = False
+        if in_place:
+            # API/app actions edit the existing panel and queue messages
+            # instead of deleting and reposting them.
+            force_repost = False
+        else:
+            force_repost = force or _force_repost
+            _force_repost = False
 
         if channel is None:
             return
