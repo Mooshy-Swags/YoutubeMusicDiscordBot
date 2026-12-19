@@ -888,12 +888,27 @@ async def _play(vc, song, offset=0.0, paused=False):
     _start_timer(offset)
     _playback_generation += 1
     generation = _playback_generation
-    vc.play(
-        source,
-        after=lambda e, gen=generation: asyncio.run_coroutine_threadsafe(
-            _maybe_next(vc, gen), vc.loop
-        ),
-    )
+    print(f"[player] playing {song.get('song_name')!r} ({path})")
+    connection = getattr(vc, "_connection", None)
+    if connection is not None:
+        try:
+            print(
+                "[player] voice state: "
+                f"dave_version={getattr(connection, 'dave_protocol_version', 0)} "
+                f"dave_ready={bool(getattr(connection, 'can_encrypt', False))} "
+                f"mode={getattr(vc, 'mode', '?')}"
+            )
+        except Exception:
+            pass
+
+    def _after_playback(error, playback_vc=vc, gen=generation):
+        if error is not None:
+            print(f"[player] playback error: {error!r}")
+        asyncio.run_coroutine_threadsafe(
+            _maybe_next(playback_vc, gen), playback_vc.loop
+        )
+
+    vc.play(source, after=_after_playback)
     if paused:
         vc.pause()
         mark_pause()

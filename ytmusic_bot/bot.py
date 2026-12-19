@@ -58,6 +58,43 @@ async def _ack_silently(interaction: discord.Interaction):
         pass
 
 
+ADMIN_USER_IDS = {
+    int(part.strip())
+    for part in env_str("ADMIN_USER_IDS", "").replace(" ", ",").split(",")
+    if part.strip().isdigit()
+}
+_owner_id = None
+
+
+async def _is_admin(interaction: discord.Interaction) -> bool:
+    global _owner_id
+    user = interaction.user
+    if user.id in ADMIN_USER_IDS:
+        return True
+    guild = interaction.guild
+    if guild is not None:
+        if getattr(guild, "owner_id", None) == user.id:
+            return True
+        perms = getattr(user, "guild_permissions", None)
+        if perms is not None and getattr(perms, "administrator", False):
+            return True
+    if _owner_id is None:
+        try:
+            _owner_id = (await bot.application_info()).owner.id
+        except Exception:
+            _owner_id = 0
+    return user.id == _owner_id
+
+
+async def _require_admin(interaction: discord.Interaction) -> bool:
+    if await _is_admin(interaction):
+        return True
+    await interaction.response.send_message(
+        embed=_notice_embed("Only admins can use this command."), ephemeral=True
+    )
+    return False
+
+
 # READY
 
 @bot.event
@@ -515,6 +552,8 @@ async def removesong(interaction: discord.Interaction, number: int = None, last:
 
 @bot.tree.command(name="removeall")
 async def removeall(interaction: discord.Interaction):
+    if not await _require_admin(interaction):
+        return
     if not player.begin_direct_transition():
         await interaction.response.send_message(embed=_notice_embed(
             "A track change is already in progress."), ephemeral=True
@@ -557,6 +596,8 @@ def _refresh_progress_text(stats, total):
 
 @bot.tree.command(name="refreshlyrics")
 async def refreshlyrics(interaction: discord.Interaction):
+    if not await _require_admin(interaction):
+        return
     songs_by_id = {}
     for song in list(song_management.songs_queue):
         song_id = song.get("song_id")
@@ -651,9 +692,7 @@ async def refreshlyrics(interaction: discord.Interaction):
 
 @bot.tree.command(name="reloadcommands")
 async def reloadcommands(interaction: discord.Interaction):
-    app = await bot.application_info()
-    if interaction.user.id != app.owner.id:
-        await interaction.response.send_message(embed=_notice_embed("Only the bot owner can use this."), ephemeral=True)
+    if not await _require_admin(interaction):
         return
     await interaction.response.defer(ephemeral=True)
     app_id = bot.application_id
@@ -664,6 +703,35 @@ async def reloadcommands(interaction: discord.Interaction):
         await bot.tree.sync(guild=guild)
     await interaction.followup.send(embed=_notice_embed("All commands wiped and re-synced."), ephemeral=True)
     player.schedule_panel_repost()
+
+@bot.tree.command(name="resyncmetadata")
+async def resyncmetadata(interaction: discord.Interaction):
+    if not await _require_admin(interaction):
+        return
+    unique_ids = {
+        song.get("song_id") or song_id
+        for song, song_id in zip(song_management.songs_queue, song_management.id_queue)
+        if song.get("song_id") or song_id
+    }
+    if not unique_ids:
+        await interaction.response.send_message(
+            embed=_notice_embed("The queue is empty."), ephemeral=True
+        )
+        return
+    await interaction.response.send_message(embed=_notice_embed(
+        f"Resyncing metadata for {len(unique_ids)} song(s)…"), ephemeral=True)
+    try:
+        total, updated, failed = await song_management.resync_metadata()
+    except Exception as exc:
+        print(f"[metadata] resync failed: {exc!r}")
+        return
+    print(f"[metadata] resynced {updated}/{total} song(s), {failed} failed")
+    if updated and player.channel is not None:
+        try:
+            await player.refresh_panel()
+        except Exception as exc:
+            print(f"[player] panel refresh after metadata resync failed: {exc!r}")
+
 
 @bot.tree.command(name="previous")
 async def previous(interaction: discord.Interaction):

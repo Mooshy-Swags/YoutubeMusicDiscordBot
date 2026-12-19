@@ -982,6 +982,85 @@ def remove_songs(start, end):
     return removed
 
 
+_METADATA_FIELDS = (
+    "song_name", "song_artist", "song_duration", "song_cover",
+    "song_album", "song_track", "song_artist_meta",
+)
+_OPTIONAL_METADATA_FIELDS = ("song_album", "song_track", "song_artist_meta")
+
+
+def _apply_metadata(song, fresh):
+    """Copy refreshed metadata onto a queued song, keeping id/requester."""
+    for field in _METADATA_FIELDS:
+        if field in fresh and fresh[field] is not None:
+            song[field] = fresh[field]
+        elif field in _OPTIONAL_METADATA_FIELDS:
+            song.pop(field, None)
+
+
+async def resync_metadata():
+    """Refresh metadata for all queued songs without re-downloading audio.
+
+    Returns (unique_songs, updated_songs, failed_songs).
+    """
+    unique_ids = []
+    seen = set()
+    for song, song_id in zip(songs_queue, id_queue):
+        sid = song.get("song_id") or song_id
+        if sid and sid not in seen:
+            seen.add(sid)
+            unique_ids.append(sid)
+    if not unique_ids:
+        return 0, 0, 0
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def fetch(sid):
+        url = f"https://www.youtube.com/watch?v={sid}"
+        async with semaphore:
+            info = None
+            try:
+                info, _found_id, _page_url = await asyncio.to_thread(
+                    music.get_song_info, url
+                )
+            except Exception as exc:
+                try:
+                    info = await asyncio.to_thread(music.get_unplayable_info, url)
+                except Exception:
+                    info = None
+                if info is None:
+                    print(f"[metadata] could not refresh {sid}: {exc!r}")
+                    return sid, None
+            if not isinstance(info, dict):
+                return sid, None
+            return sid, info
+
+    results = await asyncio.gather(
+        *(fetch(sid) for sid in unique_ids), return_exceptions=True
+    )
+    updates = {}
+    for item in results:
+        if isinstance(item, BaseException):
+            print(f"[metadata] refresh task failed: {item!r}")
+            continue
+        sid, info = item
+        if info:
+            updates[sid] = info
+
+    updated_ids = set()
+    for song, song_id in zip(songs_queue, id_queue):
+        sid = song.get("song_id") or song_id
+        fresh = updates.get(sid)
+        if fresh is None:
+            continue
+        _apply_metadata(song, fresh)
+        updated_ids.add(sid)
+    if updated_ids:
+        save_cache()
+    failed = sum(1 for sid in unique_ids if sid not in updated_ids)
+    return len(unique_ids), len(updated_ids), failed
+
+
 def move_song(index, target):
     """Move a queued song to a new position, keeping the current track stable.
 

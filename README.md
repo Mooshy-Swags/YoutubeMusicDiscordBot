@@ -64,7 +64,12 @@ into the data directory automatically on startup.
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
 - `/toggleloop` — loop off / playlist / single track
 - `/refreshlyrics` — force a fresh LRCLIB lookup for every song in the queue, with a private progress bar
-- `/join`, `/reloadcommands`
+- `/resyncmetadata` — admin-only: refresh title/artist/cover/duration metadata for all queued songs without re-downloading audio
+- `/join`, `/reloadcommands` (admin-only)
+
+Admin-only commands: `/resyncmetadata`, `/refreshlyrics`, `/removeall` and
+`/reloadcommands`. They require Discord's Administrator permission or guild
+ownership on the server, the bot owner, or an entry in `ADMIN_USER_IDS`.
 
 ## Local app (web / PWA)
 
@@ -135,6 +140,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | Variable | Default | Description |
 |---|---|---|
 | `DISCORD_TOKEN` | — | Discord bot token (required) |
+| `ADMIN_USER_IDS` | — | Comma-separated Discord user IDs also allowed to run admin-only commands |
 | `BOT_DATA_DIR` | `data` | Runtime data directory; absolute or relative to the repository root |
 | `API_HOST` | `auto` | Local app API bind address; `auto` binds the Tailscale IPv4 (if detected) plus `127.0.0.1`, or set an explicit IP / `0.0.0.0` |
 | `API_PORT` | `8765` | Local app API port |

@@ -34,7 +34,16 @@ def _require_voice(bot):
 def _spawn(coro):
     task = asyncio.create_task(coro)
     _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+
+    def _done(done_task):
+        _background_tasks.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            print(f"[api] background task failed: {exc!r}")
+
+    task.add_done_callback(_done)
     return task
 
 
