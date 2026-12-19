@@ -75,8 +75,57 @@ def detect_tailscale_ipv4():
     return None
 
 
+def detect_local_ipv4s():
+    """Return all non-loopback, non-link-local IPv4 addresses on this host."""
+    addresses = []
+    if shutil.which("ip"):
+        try:
+            result = subprocess.run(
+                ["ip", "-4", "-o", "addr", "show", "up"],
+                capture_output=True, text=True, timeout=2,
+            )
+            for line in result.stdout.splitlines():
+                parts = line.split()
+                if "inet" not in parts:
+                    continue
+                index = parts.index("inet") + 1
+                if index < len(parts) and "/" in parts[index]:
+                    addresses.append(parts[index].split("/", 1)[0])
+        except Exception:
+            pass
+    if not addresses:
+        try:
+            import fcntl
+            import struct
+
+            for _index, name in socket.if_nameindex():
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    packed = struct.pack("256s", name.encode()[:15])
+                    response = fcntl.ioctl(sock.fileno(), 0x8915, packed)
+                    addresses.append(socket.inet_ntoa(response[20:24]))
+                except Exception:
+                    pass
+                finally:
+                    sock.close()
+        except Exception:
+            pass
+    valid = []
+    for value in addresses:
+        try:
+            address = ipaddress.IPv4Address(value)
+        except ValueError:
+            continue
+        if address.is_loopback or address.is_link_local or address.is_unspecified:
+            continue
+        text = str(address)
+        if text not in valid:
+            valid.append(text)
+    return valid
+
+
 def resolve_bind_hosts():
-    """Return (hosts, tailscale_ip). 'auto' listens on tailnet + loopback."""
+    """Return (hosts, tailscale_ip). 'auto' listens on tailnet + LAN + loopback."""
     configured = env_str("API_HOST", "auto")
     if configured.lower() not in ("auto", "tailscale"):
         return [configured], None
@@ -84,7 +133,11 @@ def resolve_bind_hosts():
     hosts = []
     if tailscale_ip:
         hosts.append(tailscale_ip)
-    hosts.append("127.0.0.1")
+    for address in detect_local_ipv4s():
+        if address not in hosts:
+            hosts.append(address)
+    if "127.0.0.1" not in hosts:
+        hosts.append("127.0.0.1")
     return hosts, tailscale_ip
 
 _client_setting = env_str("API_CLIENT_DIR", "client/dist")
@@ -484,7 +537,7 @@ async def start(bot):
     ))
     if env_str("API_HOST", "auto").lower() in ("auto", "tailscale") and not tailscale_ip:
         print(
-            "[api] no Tailscale IPv4 detected; bound to loopback only. "
+            "[api] no Tailscale IPv4 detected; bound to local/LAN addresses only. "
             "Start Tailscale or set API_HOST=<tailscale-ip> (or 0.0.0.0)."
         )
     return True

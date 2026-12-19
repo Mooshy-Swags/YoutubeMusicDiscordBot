@@ -92,17 +92,17 @@ cd ..
 # API_MASTER_USER_ID=123456789012345678   # optional, for requester attribution
 # ...or per-user tokens (discord_user_id:token), or both:
 # API_TOKENS=123456789012345678:long-random-token
-# API_HOST=auto            # Tailscale IP + 127.0.0.1 (or explicit IP / 0.0.0.0)
+# API_HOST=auto            # Tailscale IP + LAN IPs + 127.0.0.1 (or explicit IP / 0.0.0.0)
 # API_PORT=8765
 
 # 3. Start the bot as usual
 python main.py
 ```
 
-By default (`API_HOST=auto`) the API listens on both the host's Tailscale IPv4
-and `127.0.0.1`, so any device on the tailnet can open
-`http://<tailscale-ip>:8765` directly and sign in with the master password or
-a personal access token. For phones/desktop PWA installs over HTTPS, you can
+By default (`API_HOST=auto`) the API listens on the host's Tailscale IPv4,
+its LAN IPv4 address(es), and `127.0.0.1`, so devices on either the tailnet or
+the local network can open `http://<server-ip>:8765` directly and sign in with
+the master password or a personal access token. For phones/desktop PWA installs over HTTPS, you can
 also front it with:
 
 ```bash
@@ -142,7 +142,7 @@ environment. `DISCORD_TOKEN` is required; everything else has a default.
 | `DISCORD_TOKEN` | — | Discord bot token (required) |
 | `ADMIN_USER_IDS` | — | Comma-separated Discord user IDs also allowed to run admin-only commands |
 | `BOT_DATA_DIR` | `data` | Runtime data directory; absolute or relative to the repository root |
-| `API_HOST` | `auto` | Local app API bind address; `auto` binds the Tailscale IPv4 (if detected) plus `127.0.0.1`, or set an explicit IP / `0.0.0.0` |
+| `API_HOST` | `auto` | Local app API bind address; `auto` binds the Tailscale IPv4 (if detected), all LAN IPv4 addresses, and `127.0.0.1`, or set an explicit IP / `0.0.0.0` |
 | `API_PORT` | `8765` | Local app API port |
 | `API_MASTER_PASSWORD` | — | Shared password for app login; set this or `API_TOKENS` to enable the API |
 | `API_MASTER_USER_ID` | — | Optional Discord user ID used as requester for master-password sessions |
