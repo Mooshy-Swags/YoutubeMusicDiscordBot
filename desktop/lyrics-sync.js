@@ -8,9 +8,40 @@ function expandHome(value) {
   return value;
 }
 
+function lyricsDirOverride() {
+  return process.env.DISCORD_MUSIC_LYRICS_DIR || process.env.LYRICS_SYNC_DIR || '';
+}
+
+function isCaelestiaRunning(procRoot = '/proc') {
+  try {
+    const entries = fs.readdirSync(procRoot);
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      let raw;
+      try {
+        raw = fs.readFileSync(path.join(procRoot, entry, 'cmdline'), 'utf8');
+      } catch {
+        continue;
+      }
+      if (!raw) continue;
+      const args = raw.split('\0').filter(Boolean);
+      if (args.length === 0) continue;
+      const exe = path.basename(args[0]).toLowerCase();
+      const looksLikeShell = exe === 'qs' || exe === 'quickshell' || exe.includes('caelestia');
+      if (!looksLikeShell) continue;
+      if (exe.includes('caelestia')) return true;
+      if (args.slice(1).some((arg) => arg.toLowerCase().includes('caelestia'))) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function resolveLyricsDir() {
-  const override =
-    process.env.DISCORD_MUSIC_LYRICS_DIR || process.env.LYRICS_SYNC_DIR;
+  const override = lyricsDirOverride();
   if (override) return expandHome(override);
   const home = os.homedir();
   const candidates = [
@@ -65,6 +96,11 @@ function writeLyricsFile(payload) {
   ) {
     return null;
   }
+  // Only touch Caelestia's lyrics directory when Caelestia is actually running
+  // (or the user explicitly configured a directory for another lyric system).
+  if (!lyricsDirOverride() && !isCaelestiaRunning()) {
+    return null;
+  }
   const artist = String(payload.artist || 'Unknown artist');
   const title = String(payload.title);
   const dir = resolveLyricsDir();
@@ -92,4 +128,9 @@ function writeLyricsFile(payload) {
   }
 }
 
-module.exports = { resolveLyricsDir, buildLrc, writeLyricsFile };
+module.exports = {
+  resolveLyricsDir,
+  isCaelestiaRunning,
+  buildLrc,
+  writeLyricsFile,
+};

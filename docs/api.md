@@ -17,7 +17,9 @@ shares the queue, player and download state with the Discord commands.
 | `API_CLIENT_DIR` | `client/dist` | Built client files to serve. |
 
 If neither `API_MASTER_PASSWORD` nor `API_TOKENS` is set, the API does not
-start.
+start. The API sends permissive CORS headers (`Access-Control-Allow-Origin: *`)
+so the desktop app's `app://bundle` origin can call it; authentication is still
+required on every route except `/api/health` and `/api/login`.
 
 Each token maps to a Discord user ID, which is used as the requester for
 songs queued from the app (so requester pings and attribution still work).
