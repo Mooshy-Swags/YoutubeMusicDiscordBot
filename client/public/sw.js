@@ -1,4 +1,4 @@
-const CACHE = 'discord-music-remote-v2';
+const CACHE = 'discord-music-remote-v3';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

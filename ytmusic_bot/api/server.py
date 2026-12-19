@@ -150,6 +150,7 @@ NO_STORE = {"Cache-Control": "no-store"}
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("image/x-icon", ".ico")
 
 MAX_BODY_BYTES = 16 * 1024
 
