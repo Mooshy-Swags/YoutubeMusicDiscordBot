@@ -132,6 +132,32 @@ computer, and it never changes the Discord panel's lyrics toggle.
 Development: run `npm run dev` in `client/` (Vite proxies `/api` to
 `http://127.0.0.1:8765`). API details live in [docs/api.md](docs/api.md).
 
+### Desktop app (Linux)
+
+A native desktop wrapper lives in `desktop/` (Electron). It loads the same
+bundled web UI, so the look and theme are identical, and exposes the player on
+Linux as an **MPRIS** media player (`org.mpris.MediaPlayer2.discordmusicremote`)
+so desktop media widgets, media keys and tools like `playerctl` can see the
+current track/art/position and send play/pause/next/previous/seek/loop
+commands.
+
+```bash
+cd client && npm run build
+cd ../desktop
+npm install
+npm run package      # builds dist-bin/Discord Music Remote-linux-x64/
+./install.sh         # copies to ~/.local/share/discord-music-remote and adds a desktop entry
+```
+
+Open **Discord Music Remote** from your application menu (or run
+`discord-music-remote`). On first launch use **Server address** to point it at
+the bot (`http://192.168.1.126:8765`, `http://<tailscale-ip>:8765`, or your
+HTTPS tailnet URL), then log in with the master password or a personal token.
+Set `DISCORD_MUSIC_SERVER=http://<server>:8765` in the environment to prefill
+the server address. The API server allows cross-origin requests so the desktop
+wrapper can call it; rebuild the desktop package after changing the client.
+For development, `npm start` in `desktop/` runs the unpacked app.
+
 ## Configuration
 
 All settings can be set in `.env` (copy `.env.example`) or the process

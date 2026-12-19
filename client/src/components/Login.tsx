@@ -26,9 +26,13 @@ function normalizeServer(input: string): string {
 }
 
 export function Login({ notice, onConnect }: Props) {
-  const [serverInput, setServerInput] = useState(defaultServerUrl());
+  const desktop = typeof window !== 'undefined' ? window.desktopMedia : undefined;
+  const isDesktop = Boolean(desktop);
+  const [serverInput, setServerInput] = useState(() =>
+    desktop ? desktop.defaultServerUrl || '' : defaultServerUrl(),
+  );
   const [token, setToken] = useState('');
-  const [showServer, setShowServer] = useState(false);
+  const [showServer, setShowServer] = useState(isDesktop);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -42,7 +46,13 @@ export function Login({ notice, onConnect }: Props) {
     }
     setBusy(true);
     setError(null);
-    const serverUrl = normalizeServer(serverInput);
+    const rawServer = serverInput.trim();
+    if (isDesktop && !rawServer) {
+      setError('Enter the server address, e.g. http://192.168.1.126:8765.');
+      setBusy(false);
+      return;
+    }
+    const serverUrl = normalizeServer(rawServer);
     const sessionId = newSessionId();
 
     // Try the master password first; it returns a signed session token.
@@ -134,7 +144,7 @@ export function Login({ notice, onConnect }: Props) {
               type="text"
               value={serverInput}
               onChange={(event) => setServerInput(event.target.value)}
-              placeholder="http://100.x.y.z:8765"
+              placeholder={isDesktop ? 'http://192.168.1.126:8765' : 'http://100.x.y.z:8765'}
               autoComplete="off"
               spellCheck={false}
             />

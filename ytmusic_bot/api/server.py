@@ -241,6 +241,25 @@ class Hub:
             await self.broadcast_state()
 
 
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Client-Session",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Max-Age": "600",
+}
+
+
+@web.middleware
+async def cors_middleware(request, handler):
+    if request.method == "OPTIONS" and request.path.startswith("/api"):
+        return web.Response(status=204, headers=CORS_HEADERS)
+    response = await handler(request)
+    if request.path.startswith("/api") and not isinstance(response, web.WebSocketResponse):
+        for key, value in CORS_HEADERS.items():
+            response.headers[key] = value
+    return response
+
+
 @web.middleware
 async def auth_middleware(request, handler):
     tokens = request.app["tokens"]
@@ -504,7 +523,7 @@ async def handle_spa(request):
 
 
 def create_app(bot, tokens, master):
-    app = web.Application(middlewares=[auth_middleware], client_max_size=MAX_BODY_BYTES)
+    app = web.Application(middlewares=[cors_middleware, auth_middleware], client_max_size=MAX_BODY_BYTES)
     app["bot"] = bot
     app["tokens"] = tokens
     app["master"] = master

@@ -73,6 +73,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
   const [showSettings, setShowSettings] = useState(false);
   const receivedAtRef = useRef(performance.now());
   const toastIdRef = useRef(0);
+  const stateRef = useRef<State | null>(null);
 
   const dismissToast = useCallback((id: number) => {
     setNotices((current) => current.filter((notice) => notice.id !== id));
@@ -240,6 +241,83 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
     const duration = state.current.duration ?? state.current.song.song_duration;
     return duration && duration > 0 ? Math.min(base, duration) : base;
   }, [state, now]);
+
+  stateRef.current = state;
+
+  useEffect(() => {
+    const desktop = window.desktopMedia;
+    if (!desktop || !state) return;
+    const current = state.current;
+    const song = current.song;
+    desktop.sendState({
+      status: state.status,
+      inCall: state.voice !== null,
+      elapsed: current.elapsed,
+      duration: current.duration ?? song?.song_duration ?? null,
+      song_id: song?.song_id ?? null,
+      title: song?.song_name ?? null,
+      artist: song?.song_artist ?? null,
+      album: song?.song_album ?? null,
+      cover: song?.song_cover ?? null,
+      loop_mode: state.loop_mode,
+    });
+  }, [state]);
+
+  useEffect(() => {
+    const desktop = window.desktopMedia;
+    if (!desktop) return;
+    return desktop.onCommand((command) => {
+      const current = stateRef.current;
+      const value = command.value;
+      void (async () => {
+        switch (command.action) {
+          case 'playpause':
+            await run((apiClient) => api.toggle(apiClient));
+            break;
+          case 'play':
+            if (current?.status === 'paused') {
+              await run((apiClient) => api.resume(apiClient));
+            } else if (current && current.status !== 'playing') {
+              await run((apiClient) => api.toggle(apiClient));
+            }
+            break;
+          case 'pause':
+          case 'stop':
+            if (current?.status === 'playing') {
+              await run((apiClient) => api.pause(apiClient));
+            }
+            break;
+          case 'next':
+            await run((apiClient) => api.skip(apiClient));
+            break;
+          case 'previous':
+            await run((apiClient) => api.previous(apiClient));
+            break;
+          case 'seek':
+            if (typeof value === 'number') {
+              await run((apiClient) =>
+                api.seek(apiClient, { delta: value }),
+              );
+            }
+            break;
+          case 'setPosition':
+            if (typeof value === 'number') {
+              await run((apiClient) =>
+                api.seek(apiClient, { position: Math.max(0, value) }),
+              );
+            }
+            break;
+          case 'setLoop':
+            if (typeof value === 'number') {
+              await run((apiClient) => api.setLoop(apiClient, value));
+            }
+            break;
+          default:
+            break;
+        }
+      })();
+    });
+  }, [run]);
 
   if (!state) {
     return (

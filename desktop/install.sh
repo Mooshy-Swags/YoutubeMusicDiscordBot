@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Install the packaged desktop app into ~/.local and create a desktop entry.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="$SCRIPT_DIR/dist-bin/Discord Music Remote-linux-x64"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+INSTALL_DIR="$DATA_HOME/discord-music-remote"
+BIN_DIR="$HOME/.local/bin"
+
+if [ ! -x "$APP_DIR/Discord Music Remote" ]; then
+  echo "Desktop build not found. Build it first:" >&2
+  echo "  cd \"$SCRIPT_DIR\" && npm install && npm run package" >&2
+  exit 1
+fi
+
+mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$DATA_HOME/applications" \
+  "$DATA_HOME/icons/hicolor/512x512/apps"
+cp -a "$APP_DIR/." "$INSTALL_DIR/"
+cp -f "$SCRIPT_DIR/renderer/icons/icon-512.png" \
+  "$DATA_HOME/icons/hicolor/512x512/apps/discord-music-remote.png"
+ln -sf "$INSTALL_DIR/Discord Music Remote" "$BIN_DIR/discord-music-remote"
+
+cat > "$DATA_HOME/applications/discord-music-remote.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Discord Music Remote
+Comment=Control the Discord music bot
+Exec="$INSTALL_DIR/Discord Music Remote" --class=discord-music-remote %U
+Icon=discord-music-remote
+Terminal=false
+Categories=AudioVideo;Audio;Player;Network;
+StartupWMClass=discord-music-remote
+StartupNotify=true
+DESKTOP
+chmod +x "$DATA_HOME/applications/discord-music-remote.desktop"
+
+echo "Installed Discord Music Remote to $INSTALL_DIR"
+echo "Launcher: discord-music-remote (or the desktop application menu)"
