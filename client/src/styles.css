@@ -1199,6 +1199,9 @@ code {
 
 .queue-play-btn {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 52px;
   height: 52px;
   padding: 0;
@@ -1207,6 +1210,7 @@ code {
   border-radius: 12px;
   overflow: hidden;
   flex: 0 0 auto;
+  line-height: 0;
 }
 
 .queue-cover {
@@ -1507,7 +1511,8 @@ code {
   border: 1px solid var(--border);
 }
 
-.cover-sm {
+/* Zero specificity so component-specific sizes (.queue-cover, etc.) win. */
+:where(.cover-sm) {
   width: 44px;
   height: 44px;
   border-radius: 10px;
