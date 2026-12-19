@@ -82,4 +82,4 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
 fi
 
 echo "[run] starting bot"
-exec "$VENV/bin/python" main.py
+exec "$VENV/bin/python" -u main.py

@@ -37,12 +37,18 @@ def _voice_info(vc):
     guild = getattr(channel, "guild", None)
     if channel is None:
         return None
-    return {
+    info = {
         "id": getattr(channel, "id", None),
         "name": getattr(channel, "name", None),
         "guild_id": getattr(guild, "id", None),
         "guild_name": getattr(guild, "name", None),
     }
+    connection = getattr(vc, "_connection", None)
+    if connection is not None:
+        info["dave_version"] = getattr(connection, "dave_protocol_version", 0)
+        info["dave_ready"] = bool(getattr(connection, "can_encrypt", False))
+        info["mode"] = getattr(connection, "mode", None)
+    return info
 
 
 def _download_batch(batch):

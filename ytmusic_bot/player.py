@@ -888,7 +888,7 @@ async def _play(vc, song, offset=0.0, paused=False):
     _start_timer(offset)
     _playback_generation += 1
     generation = _playback_generation
-    print(f"[player] playing {song.get('song_name')!r} ({path})")
+    print(f"[player] playing {song.get('song_name')!r} ({path})", flush=True)
     connection = getattr(vc, "_connection", None)
     if connection is not None:
         try:
@@ -896,14 +896,15 @@ async def _play(vc, song, offset=0.0, paused=False):
                 "[player] voice state: "
                 f"dave_version={getattr(connection, 'dave_protocol_version', 0)} "
                 f"dave_ready={bool(getattr(connection, 'can_encrypt', False))} "
-                f"mode={getattr(vc, 'mode', '?')}"
+                f"mode={getattr(connection, 'mode', getattr(vc, 'mode', '?'))}",
+                flush=True,
             )
         except Exception:
             pass
 
     def _after_playback(error, playback_vc=vc, gen=generation):
         if error is not None:
-            print(f"[player] playback error: {error!r}")
+            print(f"[player] playback error: {error!r}", flush=True)
         asyncio.run_coroutine_threadsafe(
             _maybe_next(playback_vc, gen), playback_vc.loop
         )
