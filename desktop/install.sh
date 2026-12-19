@@ -14,9 +14,21 @@ if [ ! -x "$APP_DIR/Discord Music Remote" ]; then
   exit 1
 fi
 
-mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$DATA_HOME/applications" \
+mkdir -p "$BIN_DIR" "$DATA_HOME/applications" \
   "$DATA_HOME/icons/hicolor/512x512/apps"
-cp -a "$APP_DIR/." "$INSTALL_DIR/"
+
+# Swap the install directory atomically so a running instance doesn't block
+# updates with "Text file busy".
+STAGE_DIR="$DATA_HOME/discord-music-remote.new"
+OLD_DIR="$DATA_HOME/discord-music-remote.old"
+rm -rf "$STAGE_DIR" "$OLD_DIR"
+mkdir -p "$STAGE_DIR"
+cp -a "$APP_DIR/." "$STAGE_DIR/"
+if [ -d "$INSTALL_DIR" ]; then
+  mv "$INSTALL_DIR" "$OLD_DIR"
+fi
+mv "$STAGE_DIR" "$INSTALL_DIR"
+rm -rf "$OLD_DIR"
 cp -f "$SCRIPT_DIR/renderer/icons/icon-512.png" \
   "$DATA_HOME/icons/hicolor/512x512/apps/discord-music-remote.png"
 ln -sf "$INSTALL_DIR/Discord Music Remote" "$BIN_DIR/discord-music-remote"

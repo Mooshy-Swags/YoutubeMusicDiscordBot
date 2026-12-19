@@ -11,6 +11,7 @@ const {
 const path = require('path');
 const fs = require('fs');
 const { MprisMedia } = require('./mpris');
+const { writeLyricsFile } = require('./lyrics-sync');
 
 const RENDERER_DIR = path.join(__dirname, 'renderer');
 const startHidden = process.argv.includes('--hidden');
@@ -216,6 +217,9 @@ if (!gotLock) {
       latestState = state || null;
       if (media) media.updateState(state);
       refreshTray();
+    });
+    ipcMain.on('lyrics-sync', (_event, payload) => {
+      writeLyricsFile(payload);
     });
     createWindow();
     app.on('activate', showWindow);

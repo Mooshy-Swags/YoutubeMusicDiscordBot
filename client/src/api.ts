@@ -43,7 +43,11 @@ export function loadConfig(): ClientConfig | null {
 
 export function loadLyricsPref(): boolean {
   try {
-    return localStorage.getItem(LYRICS_PREF_KEY) === '1';
+    const stored = localStorage.getItem(LYRICS_PREF_KEY);
+    if (stored !== null) return stored === '1';
+    // Desktop app: default on so lyrics are fetched and synced to the
+    // system's local LRC lyrics service (e.g. Caelestia).
+    return typeof window !== 'undefined' && Boolean(window.desktopMedia);
   } catch {
     return false;
   }

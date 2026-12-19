@@ -164,6 +164,15 @@ Play/Pause/Next/Previous/Show/Quit in the tray menu. Run with `--hidden` to
 start in the tray without showing the window, and run `./install.sh
 --autostart` to create an autostart entry that launches it hidden on login.
 
+While lyrics for the current song are ready, the desktop app also writes a
+standard LRC file named `Artist - Title.lrc` (matching its MPRIS metadata) so
+desktop lyric systems that read local LRC files pick it up automatically. The
+directory is taken from Caelestia's `paths.lyricsDir` in
+`~/.config/caelestia/shell.json` (set Caelestia's lyrics backend to **Auto** or
+**Local**), overridable with `DISCORD_MUSIC_LYRICS_DIR`, and defaults to
+`~/Music/lyrics/`. The desktop session's in-app lyrics feed defaults to on so
+lyrics are fetched without opening the lyrics panel.
+
 ## Configuration
 
 All settings can be set in `.env` (copy `.env.example`) or the process

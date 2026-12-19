@@ -74,6 +74,7 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
   const receivedAtRef = useRef(performance.now());
   const toastIdRef = useRef(0);
   const stateRef = useRef<State | null>(null);
+  const lastLyricsSyncKeyRef = useRef<string | null>(null);
 
   const dismissToast = useCallback((id: number) => {
     setNotices((current) => current.filter((notice) => notice.id !== id));
@@ -260,6 +261,30 @@ function Dashboard({ client, config, onLogout }: DashboardProps) {
       album: song?.song_album ?? null,
       cover: song?.song_cover ?? null,
       loop_mode: state.loop_mode,
+    });
+  }, [state]);
+
+  useEffect(() => {
+    const desktop = window.desktopMedia;
+    if (!desktop || !desktop.syncLyrics || !state) return;
+    const song = state.current.song;
+    const lyrics = state.lyrics;
+    if (!song || !lyrics || lyrics.status !== 'ready' || lyrics.lines.length === 0) {
+      return;
+    }
+    const artist = song.song_artist || 'Unknown artist';
+    const title = song.song_name || 'Unknown title';
+    const offset = lyrics.offset ?? 0;
+    const linesKey = `${song.song_id}|${title}|${artist}|${offset}|${lyrics.lines
+      .map((line) => `${line.time}:${line.text}`)
+      .join('\n')}`;
+    if (linesKey === lastLyricsSyncKeyRef.current) return;
+    lastLyricsSyncKeyRef.current = linesKey;
+    desktop.syncLyrics({
+      title,
+      artist,
+      offset,
+      lines: lyrics.lines.map((line) => ({ time: line.time, text: line.text })),
     });
   }, [state]);
 
