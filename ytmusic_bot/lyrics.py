@@ -157,10 +157,28 @@ def _escape_markdown(text):
 
 
 _KANA_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
+_KATAKANA_RE = re.compile(r"[\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
 _HANGUL_RE = re.compile(r"[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3\uA960-\uA97F\uD7B0-\uD7FF]")
 _HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
+_OPEN_QUOTE = "\uE000"
+_CLOSE_QUOTE = "\uE001"
+_ROMANJI_PUNCT = {
+    "、": ",", "。": ".", "，": ",", "．": ".", "！": "!", "？": "?",
+    "：": ":", "；": ";", "「": _OPEN_QUOTE, "」": _CLOSE_QUOTE,
+    "『": _OPEN_QUOTE, "』": _CLOSE_QUOTE, "（": "(", "）": ")",
+    "【": "[", "】": "]", "〜": "~", "～": "~", "…": "...", "・": " ",
+    "－": "-", "—": "-", "–": "-", "―": "-",
+}
+_COMPOUND_PARTICLES = {
+    "でも", "では", "には", "へは", "とも", "からは", "までは", "よりは",
+    "のに", "ので", "けれど", "けど",
+}
 _kakasi_converter = None
 _kakasi_unavailable = False
+_sudachi_tokenizer = None
+_sudachi_split_mode = None
+_sudachi_unavailable = False
+_sudachi_lock = threading.Lock()
 _pinyin_module = None
 _pinyin_unavailable = False
 _korean_romanizer_cls = None
@@ -178,6 +196,26 @@ def _get_kakasi():
         _kakasi_unavailable = True
         print(f"[lyrics] pykakasi unavailable; Japanese romaji disabled: {exc!r}")
     return _kakasi_converter
+
+
+def _get_sudachi():
+    global _sudachi_tokenizer, _sudachi_split_mode, _sudachi_unavailable
+    if _sudachi_tokenizer is not None or _sudachi_unavailable:
+        return _sudachi_tokenizer
+    with _sudachi_lock:
+        if _sudachi_tokenizer is not None or _sudachi_unavailable:
+            return _sudachi_tokenizer
+        try:
+            from sudachipy import dictionary, tokenizer
+            _sudachi_tokenizer = dictionary.Dictionary().tokenizer()
+            _sudachi_split_mode = tokenizer.Tokenizer.SplitMode.C
+        except Exception as exc:
+            _sudachi_unavailable = True
+            print(
+                "[lyrics] SudachiPy unavailable; Japanese romaji will fall "
+                f"back to pykakasi: {exc!r}"
+            )
+    return _sudachi_tokenizer
 
 
 def _get_pinyin():
@@ -252,20 +290,15 @@ def detect_lyrics_language(lines):
 
 def _normalize_reading(result):
     result = unicodedata.normalize("NFKC", result)
+    result = re.sub(rf"{_OPEN_QUOTE}\s*", '"', result)
+    result = re.sub(rf"\s*{_CLOSE_QUOTE}", '"', result)
     result = re.sub(r"\s+", " ", result).strip()
-    result = re.sub(r"\s+([,.!?:;])", r"\1", result)
+    result = re.sub(r"\s+([,.!?:;~)\]}])", r"\1", result)
+    result = re.sub(r"([(\[{])\s+", r"\1", result)
     return result
 
 
-@lru_cache(maxsize=1024)
-def _japanese_romaji(text):
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    if not (has_kana(text) or has_han(text)):
-        return ""
-    converter = _get_kakasi()
-    if converter is None:
-        return ""
+def _kakasi_hepburn(text, converter):
     try:
         items = converter.convert(text)
     except Exception:
@@ -277,6 +310,106 @@ def _japanese_romaji(text):
         value = str(value).strip()
         if value:
             pieces.append(value)
+    return " ".join(pieces)
+
+
+@lru_cache(maxsize=1024)
+def _japanese_romaji(text):
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    if not (has_kana(text) or has_han(text)):
+        return ""
+    converter = _get_kakasi()
+    if converter is None:
+        return ""
+    sudachi = _get_sudachi()
+    if sudachi is not None and _sudachi_split_mode is not None:
+        result = _japanese_romaji_sudachi(
+            text, sudachi, _sudachi_split_mode, converter
+        )
+        if result:
+            return result
+    return _normalize_reading(_kakasi_hepburn(text, converter))
+
+
+def _japanese_romaji_sudachi(text, tokenizer_obj, split_mode, converter):
+    try:
+        with _sudachi_lock:
+            matches = list(tokenizer_obj.tokenize(text, split_mode))
+    except Exception:
+        return ""
+    items = []
+    for match in matches:
+        surface = match.surface()
+        if not surface:
+            continue
+        try:
+            reading = match.reading_form() or surface
+        except Exception:
+            reading = surface
+        try:
+            pos = match.part_of_speech()[0]
+        except Exception:
+            pos = ""
+        if pos == "助詞" and surface in ("は", "へ", "を"):
+            reading = {"は": "ワ", "へ": "エ", "を": "オ"}[surface]
+        if not (has_kana(surface) or has_han(surface)):
+            # Keep Latin text, numbers, punctuation and symbols as written.
+            reading = surface
+        items.append([surface, reading, pos])
+
+    # Merge tokens that belong together before converting kana to romaji.
+    merged = []
+    for surface, reading, pos in items:
+        # Some lyric sources OCR the katakana long-vowel mark ー as 一.
+        if (surface == "一" and reading == "イチ" and merged
+                and _KATAKANA_RE.search(merged[-1][0])):
+            merged[-1][0] += surface
+            merged[-1][1] += "ー"
+            continue
+        if reading == "ー" and merged and _KANA_RE.search(merged[-1][1]):
+            merged[-1][0] += surface
+            merged[-1][1] += "ー"
+            continue
+        merged.append([surface, reading, pos])
+
+    tokens = []
+    for surface, reading, pos in merged:
+        if tokens:
+            prev_surface, prev_reading, prev_pos = tokens[-1]
+            attach = False
+            if (prev_reading.endswith("ッ")
+                    and (has_kana(reading) or has_han(reading))
+                    and surface.strip()):
+                attach = True
+            elif pos == "助動詞" and prev_pos == "動詞":
+                attach = True
+            elif pos == "助詞" and surface in ("て", "で") and prev_pos == "動詞":
+                attach = True
+            elif (pos == "助詞" and prev_pos == "助詞"
+                    and (prev_surface + surface) in _COMPOUND_PARTICLES):
+                attach = True
+            if attach:
+                tokens[-1][0] = prev_surface + surface
+                tokens[-1][1] = prev_reading + reading
+                continue
+        tokens.append([surface, reading, pos])
+
+    pieces = []
+    for surface, reading, _ in tokens:
+        if surface in _ROMANJI_PUNCT:
+            piece = _ROMANJI_PUNCT[surface]
+        elif not surface.strip():
+            piece = ""
+        elif not (has_kana(surface) or has_han(surface)):
+            piece = surface
+        else:
+            piece = _kakasi_hepburn(reading, converter)
+        piece = str(piece).strip()
+        if piece:
+            pieces.append(piece)
+    if not pieces:
+        return ""
     return _normalize_reading(" ".join(pieces))
 
 

@@ -2,6 +2,8 @@ discord.py[voice,speed]>=2.4
 python-dotenv>=1.0
 yt-dlp[default,curl-cffi]
 pykakasi>=2.2
+sudachipy>=0.7
+sudachidict_core>=20230110
 pypinyin>=0.50
 korean-romanizer>=0.28
 aiohttp>=3.8

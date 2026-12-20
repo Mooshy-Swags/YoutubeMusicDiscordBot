@@ -360,8 +360,10 @@ offline. For Japanese/CJK songs the lookup tries **NetEase Cloud Music** first
 LRCLIB. If a provider request fails, the fallback runs immediately. The
 current line is bolded and advances line-by-line in Discord. Japanese, Chinese
 and Korean lyrics get a romanized reading line above each original line:
-Japanese romaji via `pykakasi`, Hanyu Pinyin with tone marks via `pypinyin`,
-and Revised Romanization via `korean-romanizer`. The script is detected from
+Japanese romaji via `SudachiPy` morphological readings converted to Hepburn
+with `pykakasi` (falling back to `pykakasi` alone if SudachiPy is unavailable),
+Hanyu Pinyin with tone marks via `pypinyin`, and Revised Romanization via
+`korean-romanizer`. The script is detected from
 the lyrics themselves (presence of kana ⇒ Japanese, Hangul ⇒ Korean,
 otherwise Han characters ⇒ Chinese; a song-level language disambiguates
 kanji-only Japanese lines), and both lines are bolded together when active.
