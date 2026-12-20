@@ -151,11 +151,15 @@ def _escape_markdown(text):
     return _MD_ESCAPE_RE.sub(r"\\\1", text)
 
 
-_JAPANESE_RE = re.compile(
-    r"[぀-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ]"
-)
+_KANA_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]")
+_HANGUL_RE = re.compile(r"[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3\uA960-\uA97F\uD7B0-\uD7FF]")
+_HAN_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]")
 _kakasi_converter = None
 _kakasi_unavailable = False
+_pinyin_module = None
+_pinyin_unavailable = False
+_korean_romanizer_cls = None
+_korean_unavailable = False
 
 
 def _get_kakasi():
@@ -171,14 +175,88 @@ def _get_kakasi():
     return _kakasi_converter
 
 
+def _get_pinyin():
+    global _pinyin_module, _pinyin_unavailable
+    if _pinyin_module is not None or _pinyin_unavailable:
+        return _pinyin_module
+    try:
+        from pypinyin import Style, lazy_pinyin
+        _pinyin_module = (Style, lazy_pinyin)
+    except Exception as exc:
+        _pinyin_unavailable = True
+        print(f"[lyrics] pypinyin unavailable; Chinese pinyin disabled: {exc!r}")
+    return _pinyin_module
+
+
+def _get_korean_romanizer():
+    global _korean_romanizer_cls, _korean_unavailable
+    if _korean_romanizer_cls is not None or _korean_unavailable:
+        return _korean_romanizer_cls
+    try:
+        from korean_romanizer.romanizer import Romanizer
+        _korean_romanizer_cls = Romanizer
+    except Exception as exc:
+        _korean_unavailable = True
+        print(f"[lyrics] korean-romanizer unavailable; Korean readings disabled: {exc!r}")
+    return _korean_romanizer_cls
+
+
+def has_kana(text):
+    return bool(isinstance(text, str) and _KANA_RE.search(text))
+
+
+def has_hangul(text):
+    return bool(isinstance(text, str) and _HANGUL_RE.search(text))
+
+
+def has_han(text):
+    return bool(isinstance(text, str) and _HAN_RE.search(text))
+
+
 def has_japanese(text):
-    return bool(isinstance(text, str) and _JAPANESE_RE.search(text))
+    """True when text contains Japanese kana (hiragana/katakana)."""
+    return has_kana(text)
+
+
+def detect_text_language(text):
+    """Classify a lyric text as 'japanese', 'korean', 'chinese' or None.
+
+    Kana presence distinguishes Japanese from Chinese; Hangul identifies
+    Korean; remaining Han ideographs are treated as Chinese.
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    if _KANA_RE.search(text):
+        return "japanese"
+    if _HANGUL_RE.search(text):
+        return "korean"
+    if _HAN_RE.search(text):
+        return "chinese"
+    return None
+
+
+def detect_lyrics_language(lines):
+    """Detect the script for a whole lyric set (lyrics win over per-line)."""
+    texts = []
+    for line in lines or []:
+        text = getattr(line, "text", line)
+        if isinstance(text, str):
+            texts.append(text)
+    return detect_text_language("\n".join(texts))
+
+
+def _normalize_reading(result):
+    result = unicodedata.normalize("NFKC", result)
+    result = re.sub(r"\s+", " ", result).strip()
+    result = re.sub(r"\s+([,.!?:;])", r"\1", result)
+    return result
 
 
 @lru_cache(maxsize=1024)
-def to_romaji(text):
-    """Return a romaji rendering for a Japanese lyric line, or ''."""
-    if not has_japanese(text):
+def _japanese_romaji(text):
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    if not (has_kana(text) or has_han(text)):
         return ""
     converter = _get_kakasi()
     if converter is None:
@@ -194,11 +272,68 @@ def to_romaji(text):
         value = str(value).strip()
         if value:
             pieces.append(value)
-    result = " ".join(pieces)
-    result = unicodedata.normalize("NFKC", result)
-    result = re.sub(r"\s+", " ", result).strip()
-    result = re.sub(r"\s+([,.!?:;])", r"\1", result)
-    return result
+    return _normalize_reading(" ".join(pieces))
+
+
+@lru_cache(maxsize=1024)
+def _chinese_pinyin(text):
+    if not isinstance(text, str) or not has_han(text):
+        return ""
+    module = _get_pinyin()
+    if module is None:
+        return ""
+    Style, lazy_pinyin = module
+    try:
+        parts = [
+            str(part).strip()
+            for part in lazy_pinyin(text, style=Style.TONE)
+            if str(part).strip()
+        ]
+    except Exception:
+        return ""
+    return _normalize_reading(" ".join(parts))
+
+
+@lru_cache(maxsize=1024)
+def _korean_romanization(text):
+    if not isinstance(text, str) or not has_hangul(text):
+        return ""
+    cls = _get_korean_romanizer()
+    if cls is None:
+        return ""
+    try:
+        result = cls(text).romanize()
+    except Exception:
+        return ""
+    return _normalize_reading(str(result))
+
+
+@lru_cache(maxsize=2048)
+def to_reading(text, language=None):
+    """Return a romanized reading for Japanese, Chinese or Korean text.
+
+    ``language`` is the song-level language from ``detect_lyrics_language``;
+    it disambiguates kanji-only Japanese lines from Chinese. Per-line script
+    markers (Hangul/kana) still take precedence for mixed-language lyrics.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    if has_hangul(text):
+        return _korean_romanization(text)
+    if language == "japanese" or has_kana(text):
+        if has_kana(text) or has_han(text):
+            return _japanese_romaji(text)
+    if language == "chinese" or has_han(text):
+        if has_han(text):
+            return _chinese_pinyin(text)
+    return ""
+
+
+def to_romaji(text, language=None):
+    """Japanese romaji compatibility helper; use to_reading for all scripts."""
+    if language in (None, "japanese"):
+        return _japanese_romaji(text)
+    return to_reading(text, language)
 
 
 def _clip_field(text, limit=FIELD_LIMIT):
@@ -256,14 +391,15 @@ def render_window(lines, elapsed, song_duration=None, window_lines=None):
         start = max(0, min(start, max(0, len(lines) - size)))
         end = min(len(lines), start + size)
 
+    language = detect_lyrics_language(lines)
     groups = []
     for j in range(start, end):
         line = lines[j]
         active = j == index
-        romaji = to_romaji(line.text)
+        reading = to_reading(line.text, language)
         group = []
-        if romaji:
-            group.append(_render_line(romaji, active))
+        if reading:
+            group.append(_render_line(reading, active))
         group.append(_render_line(line.text, active))
         groups.append(group)
     rendered = []
@@ -1030,11 +1166,11 @@ _NETEASE_INSTRUMENTAL_HINTS = (
 
 
 def is_japanese_song(song):
-    """True when the song metadata looks Japanese/CJK (kana or ideographs)."""
+    """True when song metadata looks Japanese/CJK (kana, Hangul or Han)."""
     if not isinstance(song, dict):
         return False
     for key in ("song_name", "song_artist", "song_album", "song_track"):
-        if has_japanese(str(song.get(key) or "")):
+        if detect_text_language(str(song.get(key) or "")) is not None:
             return True
     return False
 

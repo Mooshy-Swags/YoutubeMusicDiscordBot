@@ -135,7 +135,7 @@ def _split_tokens(text):
     tokens = _TOKEN_RE.findall(text)
     if len(tokens) > 1:
         return tokens
-    if lyrics_lib.has_japanese(text):
+    if lyrics_lib.detect_text_language(text) is not None:
         return list(text)
     return tokens or [text]
 
@@ -144,6 +144,7 @@ def _render_lines(result, song_id):
     key = (song_id, id(result))
     if _display_cache["key"] != key:
         lines = result.lines
+        language = lyrics_lib.detect_lyrics_language(lines)
         rendered = []
         for index, line in enumerate(lines):
             start = line.time
@@ -182,7 +183,7 @@ def _render_lines(result, song_id):
             rendered.append({
                 "time": start,
                 "text": line.text,
-                "romaji": lyrics_lib.to_romaji(line.text) or None,
+                "romaji": lyrics_lib.to_reading(line.text, language) or None,
                 "words": words,
             })
         _display_cache["key"] = key

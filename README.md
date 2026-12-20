@@ -344,9 +344,13 @@ panel. Synced lyrics are cached per song in `data/lyrics_cache/` and reused
 offline. For Japanese/CJK songs the lookup tries **NetEase Cloud Music** first
 (better J-pop/anime coverage) and falls back to **LRCLIB**; other songs use
 LRCLIB. If a provider request fails, the fallback runs immediately. The
-current line is bolded and advances line-by-line in Discord. Japanese lines are
-displayed with a romaji transliteration line above them (powered by
-`pykakasi`), with both lines bolded together when active. Every lyric line is
+current line is bolded and advances line-by-line in Discord. Japanese, Chinese
+and Korean lyrics get a romanized reading line above each original line:
+Japanese romaji via `pykakasi`, Hanyu Pinyin with tone marks via `pypinyin`,
+and Revised Romanization via `korean-romanizer`. The script is detected from
+the lyrics themselves (presence of kana ⇒ Japanese, Hangul ⇒ Korean,
+otherwise Han characters ⇒ Chinese; a song-level language disambiguates
+kanji-only Japanese lines), and both lines are bolded together when active. Every lyric line is
 separated by a blank line in all songs, while each romaji/Japanese pair stays
 grouped together. Use `/refreshlyrics` to ignore cached files and force a fresh
 lookup for every queue song. Removed songs lose their cached lyrics when
