@@ -16,7 +16,7 @@ from .config import env_bool, env_float, env_int, env_str
 
 LOUDNESS_NORMALIZATION = env_bool("LOUDNESS_NORMALIZATION", True)
 LOUDNESS_TARGET_DB = env_float("LOUDNESS_TARGET_DB", -12.0)
-LOUDNESS_TOLERANCE_DB = env_float("LOUDNESS_TOLERANCE_DB", 2.0, 0.0, 60.0)
+LOUDNESS_TOLERANCE_DB = env_float("LOUDNESS_TOLERANCE_DB", 1.0, 0.0, 60.0)
 LOUDNESS_MAX_GAIN_DB = env_float("LOUDNESS_MAX_GAIN_DB", 18.0, 0.0, 60.0)
 LOUDNESS_ACTIVE_THRESHOLD_DB = env_float(
     "LOUDNESS_ACTIVE_THRESHOLD_DB", -50.0, -120.0, 0.0
@@ -118,7 +118,7 @@ def compute_gain(rms_db, peak_db):
     """Return the linear gain in dB to apply, or None when no change is needed.
 
     The acceptable band is ``LOUDNESS_TARGET_DB ± LOUDNESS_TOLERANCE_DB``
-    (default -14 to -10 dBFS). Tracks inside it are left untouched; anything
+    (default -13 to -11 dBFS). Tracks inside it are left untouched; anything
     louder or quieter is moved toward the target.
     """
     if abs(rms_db - LOUDNESS_TARGET_DB) <= LOUDNESS_TOLERANCE_DB:

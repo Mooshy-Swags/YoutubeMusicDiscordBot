@@ -309,7 +309,7 @@ clamped to their allowed range).
 |---|---|---|
 | `LOUDNESS_NORMALIZATION` | `TRUE` | Normalize newly downloaded audio; already-cached songs are left as-is |
 | `LOUDNESS_TARGET_DB` | `-12.0` | Center of the acceptable average-RMS band in dBFS over the song's active portions |
-| `LOUDNESS_TOLERANCE_DB` | `2.0` | Half-width of the acceptable band: target ± tolerance (-14 to -10 dBFS by default); tracks inside are unchanged, tracks outside are adjusted |
+| `LOUDNESS_TOLERANCE_DB` | `1.0` | Half-width of the acceptable band: target ± tolerance (-13 to -11 dBFS by default); tracks inside are unchanged, tracks outside are adjusted |
 | `LOUDNESS_MAX_GAIN_DB` | `18.0` | Maximum volume change applied in either direction |
 | `LOUDNESS_ACTIVE_THRESHOLD_DB` | `-50.0` | Frames quieter than this are treated as silence and excluded from the average |
 | `LOUDNESS_PEAK_CEILING_DB` | `-1.0` | Positive gain is capped so peaks do not exceed this level (prevents clipping) |
@@ -393,7 +393,7 @@ purged from the trash after `TRASH_RETENTION_HOURS`.
 - At download time (never at playback time), the track's average level is
   measured over its active frames (silent/near-silent portions below
   `LOUDNESS_ACTIVE_THRESHOLD_DB` are ignored). There is an acceptable band:
-  `LOUDNESS_TARGET_DB` ± `LOUDNESS_TOLERANCE_DB` (default -14 to -10 dBFS).
+  `LOUDNESS_TARGET_DB` ± `LOUDNESS_TOLERANCE_DB` (default -13 to -11 dBFS).
   Tracks inside the band are left untouched; anything louder or quieter gets
   one linear whole-track volume change toward the target (re-encoded with the
   configured `AUDIO_QUALITY`), capped at `LOUDNESS_MAX_GAIN_DB` and by peak
