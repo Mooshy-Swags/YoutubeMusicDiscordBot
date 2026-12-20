@@ -1169,6 +1169,67 @@ pub fn icon_button(
     }
 }
 
+pub fn icon_pill_button(
+    ui: &mut Ui,
+    icon: Icon,
+    diameter: f32,
+    active: bool,
+    enabled: bool,
+) -> Response {
+    let color = if !enabled {
+        MUTED_2
+    } else if active {
+        ACCENT_LIGHT
+    } else {
+        MUTED
+    };
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::splat(diameter),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let fill = if active {
+        ACCENT_SOFT
+    } else if hovered {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 8)
+    };
+    let border = if active {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    let painter = ui.painter();
+    let radius = CornerRadius::same((diameter * 0.5).round() as u8);
+    painter.add(
+        Shadow {
+            offset: [0, 3],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(50),
+        }
+        .as_shape(rect, radius),
+    );
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
+    paint_icon(
+        painter,
+        Rect::from_center_size(rect.center(), Vec2::splat(diameter * 0.5)),
+        icon,
+        if enabled { color } else { MUTED_2 },
+    );
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
 pub fn labeled_icon_button(
     ui: &mut Ui,
     icon: Icon,

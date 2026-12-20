@@ -267,12 +267,12 @@ impl App {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if lyrics.status == "ready" && has_song {
-                            let follow_response = widgets::icon_button(
+                            let follow_response = widgets::icon_pill_button(
                                 ui,
                                 Icon::Eye,
                                 36.0,
-                                true,
                                 self.lyrics_follow,
+                                true,
                             )
                             .on_hover_text(if self.lyrics_follow {
                                 "Following current lyric line"
@@ -585,10 +585,10 @@ impl App {
                                         glyph_range_rect(&galley, start_char, end_char)
                                     {
                                         let alpha =
-                                            (95.0 * active_anim).round().clamp(0.0, 255.0) as u8;
+                                            (58.0 * active_anim).round().clamp(0.0, 255.0) as u8;
                                         if alpha > 0 {
                                             let blur =
-                                                (size * 0.9).round().clamp(8.0, 20.0) as u8;
+                                                (size * 0.75).round().clamp(8.0, 16.0) as u8;
                                             let glow_rect = local_rect
                                                 .translate(galley_rect.min.to_vec2())
                                                 .expand2(vec2(1.5, 1.0));
