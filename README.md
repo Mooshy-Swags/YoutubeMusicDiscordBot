@@ -303,6 +303,19 @@ clamped to their allowed range).
 | `SOCKET_TIMEOUT` | `30` | Network socket timeout in seconds for downloads/search/playlists |
 | `REGION_CHECK_TIMEOUT` | `15` | Timeout in seconds for the region-block watch-page check |
 
+### Loudness normalization (download time)
+
+| Variable | Default | Description |
+|---|---|---|
+| `LOUDNESS_NORMALIZATION` | `TRUE` | Normalize newly downloaded audio; already-cached songs are left as-is |
+| `LOUDNESS_TARGET_DB` | `-12.0` | Center of the acceptable average-RMS band in dBFS over the song's active portions |
+| `LOUDNESS_TOLERANCE_DB` | `2.0` | Half-width of the acceptable band: target ± tolerance (-14 to -10 dBFS by default); tracks inside are unchanged, tracks outside are adjusted |
+| `LOUDNESS_MAX_GAIN_DB` | `18.0` | Maximum volume change applied in either direction |
+| `LOUDNESS_ACTIVE_THRESHOLD_DB` | `-50.0` | Frames quieter than this are treated as silence and excluded from the average |
+| `LOUDNESS_PEAK_CEILING_DB` | `-1.0` | Positive gain is capped so peaks do not exceed this level (prevents clipping) |
+| `LOUDNESS_SAMPLE_RATE` | `22050` | Sample rate used for the mono RMS analysis |
+| `LOUDNESS_FFMPEG_TIMEOUT` | `300` | Timeout in seconds for FFmpeg analysis/encode steps |
+
 ### Download integrity checks
 
 | Variable | Default | Description |
@@ -375,6 +388,18 @@ purged from the trash after `TRASH_RETENTION_HOURS`.
   the embed, and playlist geo prompts can also be answered from the app.
 - Downloaded files are integrity-checked cheaply (size, MP3 frame structure and
   end-of-file boundary) before use.
+- At download time (never at playback time), the track's average level is
+  measured over its active frames (silent/near-silent portions below
+  `LOUDNESS_ACTIVE_THRESHOLD_DB` are ignored). There is an acceptable band:
+  `LOUDNESS_TARGET_DB` ± `LOUDNESS_TOLERANCE_DB` (default -14 to -10 dBFS).
+  Tracks inside the band are left untouched; anything louder or quieter gets
+  one linear whole-track volume change toward the target (re-encoded with the
+  configured `AUDIO_QUALITY`), capped at `LOUDNESS_MAX_GAIN_DB` and by peak
+  headroom to `LOUDNESS_PEAK_CEILING_DB`. Very quiet tracks are boosted (up to
+  18 dB by default), overly loud tracks are reduced, and any normalization
+  failure leaves the original download untouched. Existing cached songs are
+  not re-processed; re-download a song or adjust `LOUDNESS_*` for future
+  downloads.
 - Downloads run sequentially one at a time. Transient failures (HTTP 429,
   HTTP 403/5xx, timeouts, bot checks) retry in place with exponential backoff
   before moving to the next track.

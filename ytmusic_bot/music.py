@@ -285,6 +285,17 @@ def download_song(song_id, url, expected_duration=None):
         raise
 
     if is_valid_audio(path, expected_duration):
+        try:
+            from . import loudness
+            loudness.normalize_file(
+                path,
+                audio_quality=AUDIO_QUALITY,
+                validator=lambda candidate: is_valid_audio(
+                    candidate, expected_duration
+                ),
+            )
+        except Exception as exc:
+            print(f"[loudness] normalization failed for {path}: {exc!r}")
         return True
     print(f"[integrity] downloaded audio failed validation: {path}")
     try:
