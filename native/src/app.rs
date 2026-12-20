@@ -98,7 +98,6 @@ pub(crate) struct QueueDragState {
     pub source_number: i64,
     pub source_index: usize,
     pub target_index: usize,
-    pub page: usize,
 }
 
 #[derive(Clone)]

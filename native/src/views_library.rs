@@ -420,36 +420,19 @@ impl App {
                             .color(MUTED_2),
                     );
                     ui.add_space(2.0);
-                    let page_size = state.queue.page_size.max(1) as usize;
-                    let total_pages =
-                        ((state.queue.items.len() + page_size - 1) / page_size).max(1);
-                    if self.queue_page >= total_pages {
-                        self.queue_page = total_pages - 1;
-                    }
-                    let page = self.queue_page;
-                    let start = page * page_size;
-                    let page_items: Vec<_> = state
-                        .queue
-                        .items
-                        .iter()
-                        .skip(start)
-                        .take(page_size)
-                        .cloned()
-                        .collect();
+                    let page_items: Vec<_> = state.queue.items.clone();
                     let mut play_request: Option<i64> = None;
                     let mut remove_request: Option<i64> = None;
                     let mut add_to_modal: Option<PlaylistSong> = None;
-                    let pagination_reserve = if total_pages > 1 { 56.0 } else { 4.0 };
                     let list_height = if self.page_scroll {
                         (page_items.len() as f32 * 64.0).clamp(120.0, 340.0)
                     } else {
-                        (ui.available_height() - pagination_reserve - 4.0).max(110.0)
+                        (ui.available_height() - 8.0).max(110.0)
                     };
                     let mut drag_state = self.queue_drag.clone().filter(|drag| {
-                        drag.page == page
-                            && page_items
-                                .iter()
-                                .any(|item| item.number == drag.source_number)
+                        page_items
+                            .iter()
+                            .any(|item| item.number == drag.source_number)
                     });
                     let mut new_drag: Option<QueueDragState> = None;
                     let mut finish_drag: Option<(QueueDragState, bool)> = None;
@@ -569,7 +552,6 @@ impl App {
                                                     source_number: item.number,
                                                     source_index,
                                                     target_index: source_index,
-                                                    page,
                                                 });
                                             }
                                             rect
@@ -626,7 +608,6 @@ impl App {
                                             num_rect.center(),
                                             egui::Align2::CENTER_CENTER,
                                             (state.queue.songs_played
-                                                + start as i64
                                                 + display_index as i64
                                                 + 1)
                                             .to_string(),
@@ -725,7 +706,6 @@ impl App {
                             && finished.source_index != finished.target_index
                         {
                             let to_number = state.queue.songs_played
-                                + start as i64
                                 + finished.target_index as i64
                                 + 1;
                             move_request = Some((finished.source_number, to_number));
@@ -760,55 +740,6 @@ impl App {
                         };
                     }
 
-                    if total_pages > 1 {
-                        ui.add_space(8.0);
-                        let window_size = 5usize;
-                        let mut window_start = page.saturating_sub(2);
-                        if window_start + window_size > total_pages {
-                            window_start = total_pages.saturating_sub(window_size);
-                        }
-                        let window_end = (window_start + window_size).min(total_pages);
-                        let page_count = (window_end - window_start) as f32;
-                        let total_width = 36.0 * (2.0 + page_count)
-                            + 8.0 * 2.0
-                            + if page_count > 1.0 {
-                                6.0 * (page_count - 1.0)
-                            } else {
-                                0.0
-                            };
-                        ui.horizontal(|ui| {
-                            ui.add_space(((ui.available_width() - total_width) * 0.5).max(0.0));
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if widgets::icon_button(ui, Icon::Prev, 36.0, page > 0, false).clicked()
-                            {
-                                self.queue_page = page.saturating_sub(1);
-                            }
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for page_index in window_start..window_end {
-                                if widgets::page_button(
-                                    ui,
-                                    &(page_index + 1).to_string(),
-                                    page_index == page,
-                                )
-                                .clicked()
-                                {
-                                    self.queue_page = page_index;
-                                }
-                            }
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Next,
-                                36.0,
-                                page + 1 < total_pages,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                self.queue_page = (page + 1).min(total_pages - 1);
-                            }
-                        });
-                    }
                     ui.add_space(4.0);
                 });
             },
