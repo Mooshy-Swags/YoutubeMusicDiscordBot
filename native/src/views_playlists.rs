@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{
-    Align, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, RichText,
-    Sense, Stroke, Ui, vec2,
+    Align, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, RichText, Sense, Stroke,
+    Ui, vec2,
 };
 
 use crate::app::{App, IdImportTarget, ModalState};
@@ -61,7 +61,7 @@ impl App {
         let column_height = if self.page_scroll {
             0.0
         } else {
-            ui.available_height()
+            (ui.available_height() - 18.0).max(180.0)
         };
         if width >= 820.0 {
             let sidebar_width = 286.0;
@@ -159,8 +159,7 @@ impl App {
             } else {
                 (ui.available_height() - 6.0).clamp(68.0, 560.0)
             };
-            let list_height = (playlists.len() as f32 * 68.0).clamp(68.0, max_list);
-            widgets::scrollable(ui, Id::new("playlist-sidebar-scroll"), list_height, |ui| {
+            widgets::scrollable_fit(ui, Id::new("playlist-sidebar-scroll"), max_list, |ui| {
                 for playlist in &playlists {
                     let selected = self.selected_playlist.as_deref() == Some(playlist.id.as_str());
                     let frame = Frame::new()
@@ -374,15 +373,14 @@ impl App {
                             .playlist_delete_confirm_until
                             .map(|until| Instant::now() < until)
                             .unwrap_or(false);
-                        if button(
+                        if widgets::button_sized(
                             ui,
-                            if confirming {
-                                "Confirm delete?"
-                            } else {
-                                "Delete"
-                            },
+                            if confirming { "Confirm?" } else { "Delete" },
                             ButtonStyle::Danger,
                             true,
+                            38.0,
+                            17.0,
+                            102.0,
                         )
                         .clicked()
                         {
@@ -394,63 +392,70 @@ impl App {
                             }
                         }
                     });
-                });
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(122.0);
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(state) = &state {
-                        if !state.queue.items.is_empty() {
-                            if button(ui, "Import queue into playlist", ButtonStyle::Ghost, true)
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(state) = &state {
+                            if !state.queue.items.is_empty() {
+                                if button(
+                                    ui,
+                                    "Import queue into playlist",
+                                    ButtonStyle::Ghost,
+                                    true,
+                                )
                                 .clicked()
-                            {
-                                let mut added = 0usize;
-                                for item in &state.queue.items {
-                                    let Some(id) =
-                                        item.song.song_id.as_deref().filter(|id| !id.is_empty())
-                                    else {
-                                        continue;
-                                    };
-                                    playlist.songs.push(PlaylistSong::new(
-                                        id,
-                                        item.song.title_or_unknown(),
-                                        item.song.artist_or_unknown(),
-                                        item.song.cover_url(),
-                                    ));
-                                    added += 1;
+                                {
+                                    let mut added = 0usize;
+                                    for item in &state.queue.items {
+                                        let Some(id) = item
+                                            .song
+                                            .song_id
+                                            .as_deref()
+                                            .filter(|id| !id.is_empty())
+                                        else {
+                                            continue;
+                                        };
+                                        playlist.songs.push(PlaylistSong::new(
+                                            id,
+                                            item.song.title_or_unknown(),
+                                            item.song.artist_or_unknown(),
+                                            item.song.cover_url(),
+                                        ));
+                                        added += 1;
+                                    }
+                                    if added > 0 {
+                                        changed = true;
+                                        self.add_toast(
+                                            format!("Added {added} song(s) from the queue"),
+                                            ToastLevel::Success,
+                                        );
+                                    } else {
+                                        self.add_toast(
+                                            "The queue has no video IDs to import.",
+                                            ToastLevel::Info,
+                                        );
+                                    }
                                 }
-                                if added > 0 {
-                                    changed = true;
-                                    self.add_toast(
-                                        format!("Added {added} song(s) from the queue"),
-                                        ToastLevel::Success,
-                                    );
-                                } else {
-                                    self.add_toast(
-                                        "The queue has no video IDs to import.",
-                                        ToastLevel::Info,
-                                    );
+                            }
+                            if let Some(song) = state.current_song() {
+                                let can_save =
+                                    song.song_id.as_deref().is_some_and(|id| !id.is_empty());
+                                if button(ui, "Add now playing", ButtonStyle::Ghost, can_save)
+                                    .clicked()
+                                {
+                                    if let Some(id) = song.song_id.as_deref() {
+                                        playlist.songs.push(PlaylistSong::new(
+                                            id,
+                                            song.title_or_unknown(),
+                                            song.artist_or_unknown(),
+                                            song.cover_url(),
+                                        ));
+                                        changed = true;
+                                        self.add_toast("Added now playing", ToastLevel::Success);
+                                    }
                                 }
                             }
                         }
-                        if let Some(song) = state.current_song() {
-                            let can_save = song.song_id.as_deref().is_some_and(|id| !id.is_empty());
-                            if button(ui, "Add now playing", ButtonStyle::Ghost, can_save).clicked()
-                            {
-                                if let Some(id) = song.song_id.as_deref() {
-                                    playlist.songs.push(PlaylistSong::new(
-                                        id,
-                                        song.title_or_unknown(),
-                                        song.artist_or_unknown(),
-                                        song.cover_url(),
-                                    ));
-                                    changed = true;
-                                    self.add_toast("Added now playing", ToastLevel::Success);
-                                }
-                            }
-                        }
-                    }
+                    });
                 });
             });
             ui.add_space(6.0);
@@ -496,18 +501,15 @@ impl App {
                 } else {
                     (self.playlist_search_results.len() as f32 * 58.0).clamp(58.0, 300.0)
                 };
-                let desired_songs_height = playlist.songs.len() as f32 * 60.0;
-                let songs_height = if fixed_height {
-                    let max_songs = (ui.available_height() - 104.0 - search_results_h - 12.0)
-                        .clamp(110.0, 520.0);
-                    desired_songs_height.clamp(60.0, max_songs)
+                let max_songs_height = if fixed_height {
+                    (ui.available_height() - 112.0 - search_results_h - 16.0).clamp(110.0, 520.0)
                 } else {
-                    desired_songs_height.clamp(60.0, 330.0)
+                    330.0
                 };
-                widgets::scrollable(
+                widgets::scrollable_fit(
                     ui,
                     Id::new(("playlist-songs", playlist.id.clone())),
-                    songs_height,
+                    max_songs_height,
                     |ui| {
                         let len = playlist.songs.len();
                         for (index, song) in playlist.songs.iter().enumerate() {
@@ -711,15 +713,16 @@ impl App {
             );
             let mut submit_search = false;
             ui.horizontal(|ui| {
-                let input_width = (ui.available_width() - 110.0).max(140.0);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let button_w = 104.0f32;
+                let input_width = (ui.available_width() - button_w - 10.0 - 28.0).max(120.0);
                 let before = self.playlist_search_query.clone();
-                let input = text_input(
+                let input = widgets::search_input(
                     ui,
                     Id::new("playlist-search-input"),
                     &mut self.playlist_search_query,
                     "Song or artist to search on YouTube…",
                     input_width,
-                    false,
                 );
                 if self.playlist_search_query != before {
                     self.playlist_search_results.clear();
@@ -729,7 +732,7 @@ impl App {
                 if input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit_search = true;
                 }
-                if button(
+                if widgets::button_sized(
                     ui,
                     if self.playlist_search_busy {
                         "Searching…"
@@ -738,6 +741,9 @@ impl App {
                     },
                     ButtonStyle::Primary,
                     !self.playlist_search_busy && !self.playlist_search_query.trim().is_empty(),
+                    48.0,
+                    24.0,
+                    button_w,
                 )
                 .clicked()
                 {
@@ -768,18 +774,18 @@ impl App {
                 ui.add_space(4.0);
                 let mut add_song: Option<PlaylistSong> = None;
                 let fixed_height = !self.page_scroll;
-                let results_height = if fixed_height {
-                    let available = (ui.available_height() - 4.0).max(70.0);
+                let max_results_height = if fixed_height {
+                    let available = (ui.available_height() - 10.0).max(70.0);
                     let desired =
                         (self.playlist_search_results.len() as f32 * 58.0).clamp(70.0, 240.0);
                     desired.min(available)
                 } else {
-                    (self.playlist_search_results.len() as f32 * 58.0).clamp(58.0, 300.0)
+                    300.0
                 };
-                widgets::scrollable(
+                widgets::scrollable_fit(
                     ui,
                     Id::new("playlist-search-results"),
-                    results_height,
+                    max_results_height,
                     |ui| {
                         for hit in &self.playlist_search_results {
                             Frame::new()

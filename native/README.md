@@ -10,7 +10,7 @@ web/PWA and Electron apps and uses the same dark visual style.
   (saved locally, with automatic WebSocket reconnects and session-expiry logout).
   Multiple server connections are stored and can be switched from the account
   icon (Settings → Connection), or added with **Add new connection…**. The
-  Settings dialog also has a **UI size** slider (default `0.90×`, automatic
+  Settings dialog also has a **UI size** slider (default `1.00×`, automatic
   window scaling is applied on top).
 - **Player:** cover art, seek slider, previous/next, ±15 s seek, top/bottom
   jump, loop mode, per-session lyrics toggle, "Open on YouTube" link.

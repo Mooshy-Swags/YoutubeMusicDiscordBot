@@ -4,7 +4,8 @@ use eframe::egui;
 use egui::epaint::text::VariationCoords;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, Context, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
+    Align, Color32, Context, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, RichText, Sense,
+    Stroke, Ui, vec2,
 };
 
 use crate::app::{App, ModalState, Tab};
@@ -26,7 +27,7 @@ impl App {
             let left_width = ((width - gap) * 0.54).max(380.0);
             let right_width = (width - gap - left_width).max(320.0);
             let lyrics_height = if fixed_height {
-                (ui.available_height() - 8.0).clamp(360.0, 820.0)
+                (ui.available_height() - 16.0).clamp(360.0, 820.0)
             } else {
                 560.0
             };
@@ -51,7 +52,7 @@ impl App {
             self.draw_player_card(ui, ctx, &state, elapsed);
             ui.add_space(14.0);
             let lyrics_height = if fixed_height {
-                (ui.available_height() - 8.0).clamp(240.0, 820.0)
+                (ui.available_height() - 16.0).clamp(240.0, 820.0)
             } else {
                 430.0
             };
@@ -100,13 +101,32 @@ impl App {
             if in_call {
                 if let Some(voice) = &state.voice {
                     ui.horizontal(|ui| {
-                        let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                        ui.painter().circle_filled(
-                            dot_rect.center(),
-                            3.5,
-                            Color32::from_rgb(74, 222, 128),
-                        );
-                        ui.label(RichText::new(voice.label()).size(12.5).color(MUTED));
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied_const(88, 101, 242, 41))
+                            .stroke(Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied_const(88, 101, 242, 78),
+                            ))
+                            .corner_radius(14)
+                            .inner_margin(Margin::symmetric(12, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    let (dot_rect, _) =
+                                        ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                    ui.painter().circle_filled(
+                                        dot_rect.center(),
+                                        3.5,
+                                        Color32::from_rgb(88, 101, 242),
+                                    );
+                                    ui.label(
+                                        RichText::new(voice.label())
+                                            .size(12.5)
+                                            .variation("wght", 600.0)
+                                            .color(Color32::from_rgb(199, 205, 255)),
+                                    );
+                                });
+                            });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (label, color) = match state.status.as_str() {
                                 "playing" => ("Playing", ACCENT_LIGHT),
@@ -755,30 +775,27 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
             if can_toggle {
                 painter.add(
                     egui::Shadow {
-                        offset: [0, 10],
-                        blur: 28,
+                        offset: [0, 7],
+                        blur: 18,
                         spread: 0,
                         color: Color32::from_rgba_unmultiplied_const(
                             88,
                             101,
                             242,
-                            if hovered { 120 } else { 92 },
+                            if hovered { 82 } else { 62 },
                         ),
                     }
                     .as_shape(rect, egui::CornerRadius::same(34)),
                 );
-                let (top, bottom) = if hovered {
-                    (
-                        Color32::from_rgb(112, 124, 255),
-                        Color32::from_rgb(80, 92, 224),
-                    )
-                } else {
-                    (
-                        Color32::from_rgb(103, 115, 247),
-                        Color32::from_rgb(71, 82, 196),
-                    )
-                };
-                widgets::paint_rounded_gradient_rect(painter, rect, 34.0, top, bottom);
+                painter.circle_filled(
+                    rect.center(),
+                    34.0,
+                    if hovered {
+                        Color32::from_rgb(103, 115, 255)
+                    } else {
+                        ACCENT
+                    },
+                );
             } else {
                 painter.circle_filled(
                     rect.center(),

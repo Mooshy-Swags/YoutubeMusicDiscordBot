@@ -3,7 +3,7 @@ use std::sync::mpsc::Sender;
 
 use egui::{
     Color32, ColorImage, Context, CornerRadius, Rect, Sense, TextureHandle, TextureOptions, Ui,
-    Vec2,
+    Vec2, pos2,
 };
 
 use crate::api::spawn_cover_fetch;
@@ -73,8 +73,21 @@ impl CoverCache {
                 spawn_cover_fetch(tx.clone(), ctx.clone(), url.to_string());
             }
             if let Some(CoverEntry::Ready(texture)) = self.entries.get(url).cloned() {
+                let tex_size = texture.size_vec2();
+                let tex_w = tex_size.x.max(1.0);
+                let tex_h = tex_size.y.max(1.0);
+                // object-fit: cover — crop the longer dimension around the center.
+                let (uv_w, uv_h) = if tex_w / tex_h > 1.0 {
+                    (tex_h / tex_w, 1.0)
+                } else {
+                    (1.0, tex_w / tex_h)
+                };
+                let x0 = (1.0 - uv_w) * 0.5;
+                let y0 = (1.0 - uv_h) * 0.5;
+                let uv = Rect::from_min_max(pos2(x0, y0), pos2(x0 + uv_w, y0 + uv_h));
                 let image =
                     egui::Image::new(egui::load::SizedTexture::new(texture.id(), rect.size()))
+                        .uv(uv)
                         .corner_radius(CornerRadius::same(radius))
                         .fit_to_exact_size(rect.size());
                 ui.put(rect, image);
@@ -90,7 +103,6 @@ impl CoverCache {
             egui::FontId::proportional((size * 0.34).clamp(12.0, 44.0)),
             color,
         );
-        let _ = Rect::NOTHING;
         response
     }
 }

@@ -514,7 +514,7 @@ impl App {
                             ui.label(RichText::new("UI size").size(12.0).color(MUTED));
                         },
                     );
-                    let mut scale = self.ui_scale;
+                    let mut scale = self.ui_size;
                     let response = ui.add(
                         egui::Slider::new(&mut scale, 0.75..=1.5)
                             .fixed_decimals(2)
@@ -522,14 +522,14 @@ impl App {
                     );
                     ui.label(RichText::new("×").size(12.0).color(MUTED));
                     if response.changed() {
-                        self.ui_scale = scale.clamp(0.75, 1.5);
-                        self.connections.ui_scale = self.ui_scale;
+                        self.ui_size = scale.clamp(0.75, 1.5);
+                        self.connections.ui_size = self.ui_size;
                         self.connections.save();
                         ctx.request_repaint();
                     }
                 });
                 ui.label(
-                    RichText::new("Default is 0.90×; scales automatically with the window size.")
+                    RichText::new("Default is 1.00×; scales automatically with the window size.")
                         .size(11.0)
                         .color(MUTED_2),
                 );

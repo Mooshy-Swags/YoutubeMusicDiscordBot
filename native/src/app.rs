@@ -143,7 +143,7 @@ pub struct App {
     pub(crate) search_request: u64,
     pub(crate) search_seq: u64,
     pub(crate) queue_add_busy: bool,
-    pub(crate) ui_scale: f32,
+    pub(crate) ui_size: f32,
     pub(crate) page_scroll: bool,
     auto_zoom: f32,
 
@@ -181,7 +181,7 @@ impl App {
             .map(|c| c.server_url.clone())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(default_server_url);
-        let ui_scale = connections.ui_scale.clamp(0.75, 1.5);
+        let ui_size = connections.ui_size.clamp(0.75, 1.5);
         let playlists = PlaylistStore::load();
         let selected_playlist = playlists
             .playlists
@@ -230,7 +230,7 @@ impl App {
             search_request: 0,
             search_seq: 0,
             queue_add_busy: false,
-            ui_scale,
+            ui_size,
             page_scroll: false,
             auto_zoom: 1.0,
             playlists,
@@ -1058,14 +1058,18 @@ impl App {
                     .color(TEXT),
             );
             if show_topnav {
-                let used_left = (ui.cursor().left() - ui.max_rect().left()).max(0.0);
-                let right_estimate = 110.0;
-                let remaining = (width - used_left - right_estimate - nav_container_width).max(0.0);
-                ui.add_space((remaining * 0.5).max(10.0));
+                let right_estimate = 120.0;
+                let cursor_left = ui.cursor().left();
+                let max_gap =
+                    (ui.max_rect().right() - cursor_left - right_estimate - nav_container_width)
+                        .max(0.0);
+                let centered_gap = (width * 0.5 - cursor_left - nav_container_width * 0.5).max(0.0);
+                let gap = (centered_gap.min(max_gap) - ui.spacing().item_spacing.x).max(8.0);
+                ui.add_space(gap);
                 Frame::new()
                     .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 10))
                     .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(23)
+                    .corner_radius(22)
                     .inner_margin(Margin::symmetric(4, 4))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1169,10 +1173,11 @@ impl App {
         let size = ctx.content_rect().size();
         let base_width = size.x * zoom;
         let base_height = size.y * zoom;
-        let auto = (base_width / 1180.0)
+        let auto = ((base_width / 1180.0)
             .min(base_height / 820.0)
-            .clamp(1.0, 1.6);
-        let desired = (auto * self.ui_scale).clamp(0.65, 2.0);
+            .clamp(1.0, 1.6))
+            * 0.9;
+        let desired = (auto * self.ui_size).clamp(0.65, 2.0);
         if (desired - zoom).abs() > 0.025 {
             ctx.set_zoom_factor(desired);
             ctx.request_repaint();
@@ -1269,7 +1274,7 @@ impl eframe::App for App {
             return;
         }
 
-        egui::Panel::top("topbar")
+        let topbar_response = egui::Panel::top("topbar")
             .exact_size(62.0)
             .show_separator_line(false)
             .frame(
@@ -1280,6 +1285,11 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 self.draw_topbar(ui, &ctx);
             });
+        ui.painter().hline(
+            topbar_response.response.rect.x_range(),
+            topbar_response.response.rect.bottom() - 0.5,
+            Stroke::new(1.0, BORDER),
+        );
 
         let width = ctx.content_rect().width();
         if width < 768.0 {
@@ -1346,7 +1356,7 @@ impl eframe::App for App {
                 let max_content = match self.tab {
                     Tab::Player => 1280.0,
                     Tab::Queue => 1080.0,
-                    Tab::Search => 860.0,
+                    Tab::Search => 1080.0,
                     Tab::Playlists => 1120.0,
                 };
                 let content_width = ((avail - 28.0).max(0.0)).min(max_content);

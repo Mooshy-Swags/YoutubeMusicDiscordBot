@@ -28,14 +28,19 @@ impl App {
         let width = ui.available_width();
         let fixed_height = !self.page_scroll;
         let available_height = ui.available_height();
+        let card_height = if fixed_height {
+            (available_height - 18.0).max(180.0)
+        } else {
+            0.0
+        };
         ui.allocate_ui_with_layout(
-            vec2(width, if fixed_height { available_height } else { 0.0 }),
+            vec2(width, card_height),
             Layout::top_down(Align::Min),
             |ui| {
                 widgets::card(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if fixed_height {
-                        let inner_height = (available_height - 40.0).max(180.0);
+                        let inner_height = (card_height - 40.0).max(170.0);
                         ui.set_min_height(inner_height);
                         ui.set_max_height(inner_height);
                     }
@@ -573,10 +578,11 @@ impl App {
                                 Layout::centered_and_justified(egui::Direction::LeftToRight),
                                 |ui| {
                                     ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
                                         if widgets::icon_button(
                                             ui,
                                             Icon::Prev,
-                                            34.0,
+                                            36.0,
                                             page > 0,
                                             false,
                                         )
@@ -584,6 +590,7 @@ impl App {
                                         {
                                             self.queue_page = page.saturating_sub(1);
                                         }
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         let window_size = 5usize;
                                         let mut window_start = page.saturating_sub(2);
                                         if window_start + window_size > total_pages {
@@ -592,26 +599,21 @@ impl App {
                                         for page_index in window_start
                                             ..(window_start + window_size).min(total_pages)
                                         {
-                                            let style = if page_index == page {
-                                                ButtonStyle::Active
-                                            } else {
-                                                ButtonStyle::Ghost
-                                            };
-                                            if button(
+                                            if widgets::page_button(
                                                 ui,
                                                 &(page_index + 1).to_string(),
-                                                style,
-                                                true,
+                                                page_index == page,
                                             )
                                             .clicked()
                                             {
                                                 self.queue_page = page_index;
                                             }
                                         }
+                                        ui.spacing_mut().item_spacing.x = 8.0;
                                         if widgets::icon_button(
                                             ui,
                                             Icon::Next,
-                                            34.0,
+                                            36.0,
                                             page + 1 < total_pages,
                                             false,
                                         )
@@ -636,10 +638,9 @@ impl App {
         };
         let in_call = state.in_call();
         let width = ui.available_width();
-        let fixed_height = !self.page_scroll;
         let available_height = ui.available_height();
         ui.allocate_ui_with_layout(
-            vec2(width, if fixed_height { available_height } else { 0.0 }),
+            vec2(width, 0.0),
             Layout::top_down(Align::Min),
             |ui| {
                 if !in_call {
@@ -679,67 +680,38 @@ impl App {
                     ui.add_space(12.0);
                 }
 
-                let bottom_reserved = if state.voice.is_some() { 88.0 } else { 0.0 };
-                let notice_reserved = if !in_call { 100.0 } else { 0.0 };
-                let card_height = if fixed_height {
-                    (available_height - bottom_reserved - notice_reserved - 12.0).max(200.0)
+                let reserve = if state.voice.is_some() { 96.0 } else { 112.0 };
+                let max_results_height = if self.page_scroll {
+                    320.0
                 } else {
-                    0.0
+                    (available_height - reserve - 196.0).clamp(100.0, 520.0)
                 };
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), if fixed_height { card_height } else { 0.0 }),
-                    Layout::top_down(Align::Min),
-                    |ui| {
                 widgets::card(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    if fixed_height {
-                        let inner_height = (card_height - 40.0).max(160.0);
-                        ui.set_min_height(inner_height);
-                        ui.set_max_height(inner_height);
-                    }
                     widgets::section_title(ui, Icon::Search, "Add to queue", None);
-                    ui.add_space(8.0);
+                    ui.add_space(14.0);
                     let avail = ui.available_width();
                     let mut submit = false;
+                    let button_w = 108.0f32;
                     ui.horizontal(|ui| {
-                        let input_width = (avail - 120.0).max(140.0);
-                        let input_frame = Frame::new()
-                            .fill(crate::widgets::INPUT_BG)
-                            .stroke(Stroke::new(1.0, BORDER))
-                            .corner_radius(16)
-                            .inner_margin(Margin::symmetric(12, 10));
-                        let mut edit_response: Option<egui::Response> = None;
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let input_width = (avail - button_w - 10.0 - 28.0).max(120.0);
                         let before = self.search_query.clone();
-                        input_frame.show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui
-                                    .allocate_exact_size(vec2(19.0, 19.0), Sense::hover());
-                                widgets::paint_icon(
-                                    ui.painter(),
-                                    rect,
-                                    Icon::Search,
-                                    MUTED,
-                                );
-                                edit_response = Some(ui.add_sized(
-                                    [input_width - 30.0, 22.0],
-                                    egui::TextEdit::singleline(&mut self.search_query)
-                                        .id(Id::new("search-query"))
-                                        .frame(Frame::NONE)
-                                        .hint_text("Song, artist, video URL or playlist link…")
-                                        .desired_width(input_width - 30.0),
-                                ));
-                            });
-                        });
-                        let response = edit_response;
+                        let response = widgets::search_input(
+                            ui,
+                            Id::new("search-query"),
+                            &mut self.search_query,
+                            "Song, artist, video URL or playlist link…",
+                            input_width,
+                        );
                         if self.search_query != before {
                             self.search_results.clear();
                             self.search_request = 0;
                             self.search_busy = false;
                         }
-                        if response.is_some_and(|response| {
-                            response.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        }) {
+                        if response.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
                             submit = true;
                         }
                         let busy = self.search_busy || self.queue_add_busy;
@@ -750,11 +722,14 @@ impl App {
                         } else {
                             "Search"
                         };
-                        if button(
+                        if widgets::button_sized(
                             ui,
                             label,
                             ButtonStyle::Primary,
                             in_call && !busy && !self.search_query.trim().is_empty(),
+                            48.0,
+                            28.0,
+                            button_w,
                         )
                         .clicked()
                         {
@@ -789,37 +764,41 @@ impl App {
                             }
                         }
                     }
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Search YouTube locally with yt-dlp to pick a result, then queue that video for the bot to download. You can also paste a song/playlist URL or comma-separated video IDs.",
-                        )
-                        .size(12.0)
-                        .color(MUTED),
+                    ui.add_space(14.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width().min(560.0), 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(
+                                        "Search YouTube locally with yt-dlp to pick a result, then queue that video for the bot to download. You can also paste a song/playlist URL or comma-separated video IDs.",
+                                    )
+                                    .size(13.0)
+                                    .color(MUTED),
+                                )
+                                .wrap(),
+                            );
+                        },
                     );
                     if self.search_busy {
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(
                                 RichText::new("Searching with yt-dlp…")
-                                    .size(12.0)
+                                    .size(12.5)
                                     .color(MUTED),
                             );
                         });
                     }
                     if !self.search_results.is_empty() {
-                        ui.add_space(6.0);
+                        ui.add_space(10.0);
                         let mut queue_hit: Option<crate::events::SearchHit> = None;
-                        let results_height = if fixed_height {
-                            (ui.available_height() - 6.0).max(100.0)
-                        } else {
-                            (self.search_results.len() as f32 * 58.0).clamp(58.0, 320.0)
-                        };
-                        widgets::scrollable(
+                        widgets::scrollable_fit(
                             ui,
                             Id::new("queue-search-results"),
-                            results_height,
+                            max_results_height,
                             |ui| {
                                 for hit in &self.search_results {
                                     Frame::new()
@@ -909,8 +888,6 @@ impl App {
                         }
                     }
                 });
-                    },
-                );
                 if let Some(voice) = &state.voice {
                     ui.add_space(14.0);
                     widgets::card(ui, |ui| {
