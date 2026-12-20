@@ -22,6 +22,25 @@ impl App {
         let elapsed = self.elapsed();
         let width = ui.available_width();
         let fixed_height = !self.page_scroll;
+        if !state.lyrics.enabled {
+            let gap = 18.0;
+            let card_width = if width >= 980.0 {
+                ((width - gap) * 0.58).max(380.0).min(width)
+            } else {
+                width.min(760.0)
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(((width - card_width) * 0.5).max(0.0));
+                ui.allocate_ui_with_layout(
+                    vec2(card_width, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        self.draw_player_card(ui, ctx, &state, elapsed);
+                    },
+                );
+            });
+            return;
+        }
         if width >= 980.0 {
             let gap = 18.0;
             let left_width = ((width - gap) * 0.58).max(380.0);
@@ -211,7 +230,6 @@ impl App {
                             in_call && state.status != "idle",
                         );
                         draw_transport(ui, ctx, self, state, in_call);
-                        draw_secondary_controls(ui, ctx, self, state, in_call);
                     });
                 });
             } else {
@@ -231,7 +249,6 @@ impl App {
                     in_call && state.status != "idle",
                 );
                 draw_transport(ui, ctx, self, state, in_call);
-                draw_secondary_controls(ui, ctx, self, state, in_call);
             }
             ui.add_space(4.0);
         });
@@ -1045,7 +1062,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     let can_toggle = in_call && (state.current.song.is_some() || state.queue.total > 0);
     let play_size = 58.0f32;
     let row_height = play_size;
-    let total_w = 48.0 * 4.0 + play_size + 6.0 * 4.0;
+    let total_w = 48.0 * 5.0 + play_size + 6.0 * 5.0;
     let (row_rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), row_height),
         Sense::hover(),
@@ -1059,18 +1076,18 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     );
     row_ui.spacing_mut().item_spacing.x = 6.0;
     row_ui.add_space(((row_ui.available_width() - total_w) * 0.5).max(0.0));
-    let centered_icon = |ui: &mut Ui, icon: Icon, enabled: bool| -> Response {
+    let centered_icon = |ui: &mut Ui, icon: Icon, enabled: bool, active: bool| -> Response {
         ui.allocate_ui_with_layout(
             vec2(48.0, row_height),
             Layout::centered_and_justified(egui::Direction::TopDown),
-            |ui| widgets::icon_button(ui, icon, 48.0, enabled, false),
+            |ui| widgets::icon_button(ui, icon, 48.0, enabled, active),
         )
         .inner
     };
-    if centered_icon(&mut row_ui, Icon::Prev, in_call).clicked() {
+    if centered_icon(&mut row_ui, Icon::Prev, in_call, false).clicked() {
         app.action(ctx, "/api/previous");
     }
-    if centered_icon(&mut row_ui, Icon::Rewind15, can_control).clicked() {
+    if centered_icon(&mut row_ui, Icon::Rewind15, can_control, false).clicked() {
         app.seek_local_relative(ctx, -15.0);
     }
     let (rect, response) = row_ui.allocate_exact_size(
@@ -1134,63 +1151,26 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     if response.clicked() {
         app.action(ctx, "/api/toggle");
     }
-    if centered_icon(&mut row_ui, Icon::Forward15, can_control).clicked() {
+    if centered_icon(&mut row_ui, Icon::Forward15, can_control, false).clicked() {
         app.seek_local_relative(ctx, 15.0);
     }
-    if centered_icon(&mut row_ui, Icon::Next, in_call).clicked() {
+    if centered_icon(&mut row_ui, Icon::Next, in_call, false).clicked() {
         app.action(ctx, "/api/skip");
     }
-}
-
-fn draw_secondary_controls(
-    ui: &mut Ui,
-    ctx: &Context,
-    app: &mut App,
-    state: &State,
-    in_call: bool,
-) {
-    let can_jump = in_call && state.queue.total > 0;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if widgets::labeled_icon_button(ui, Icon::Top, "Top", false, can_jump).clicked() {
-            app.action(ctx, "/api/top");
-        }
-        if widgets::labeled_icon_button(ui, Icon::Bottom, "Bottom", false, can_jump).clicked() {
-            app.action(ctx, "/api/bottom");
-        }
-        let loop_active = state.loop_mode != 0;
-        let loop_icon = if state.loop_mode == 2 {
-            Icon::LoopOne
-        } else {
-            Icon::Loop
-        };
-        let loop_text = match state.loop_mode {
-            1 => "Playlist",
-            2 => "Song",
-            _ => "Loop",
-        };
-        let loop_response =
-            widgets::labeled_icon_button(ui, loop_icon, loop_text, loop_active, in_call);
-        let loop_response = loop_response.on_hover_text(loop_label(state.loop_mode));
-        if loop_response.clicked() {
-            app.post(
-                ctx,
-                "/api/loop",
-                Some(serde_json::json!({ "mode": (state.loop_mode + 1) % 3 })),
-                ApiTag::Silent,
-            );
-        }
-        let lyrics_active = state.lyrics.enabled;
-        if widgets::labeled_icon_button(
-            ui,
-            Icon::Lyrics,
-            "Lyrics",
-            lyrics_active,
-            state.current.song.is_some(),
-        )
-        .clicked()
-        {
-            app.toggle_lyrics(ctx, !lyrics_active);
-        }
-    });
+    let loop_active = state.loop_mode != 0;
+    let loop_icon = if state.loop_mode == 2 {
+        Icon::LoopOne
+    } else {
+        Icon::Loop
+    };
+    let loop_response = centered_icon(&mut row_ui, loop_icon, in_call, loop_active)
+        .on_hover_text(loop_label(state.loop_mode));
+    if loop_response.clicked() {
+        app.post(
+            ctx,
+            "/api/loop",
+            Some(serde_json::json!({ "mode": (state.loop_mode + 1) % 3 })),
+            ApiTag::Silent,
+        );
+    }
 }

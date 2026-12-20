@@ -630,6 +630,17 @@ impl App {
                         }
                     });
                 ui.add_space(8.0);
+                ui.label(RichText::new("Lyrics").size(12.0).color(MUTED));
+                let mut show_lyrics = self.pref_lyrics_enabled;
+                if ui
+                    .checkbox(
+                        &mut show_lyrics,
+                        RichText::new("Show lyrics").size(13.0).color(TEXT),
+                    )
+                    .changed()
+                {
+                    self.toggle_lyrics(ctx, show_lyrics);
+                }
                 ui.label(RichText::new("Lyrics highlighting").size(12.0).color(MUTED));
                 let mut per_char_cjk = self.lyrics_per_char_cjk;
                 if ui
