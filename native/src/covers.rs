@@ -107,7 +107,9 @@ impl CoverCache {
                             110,
                         ),
                     }
-                    .as_shape(rect, CornerRadius::same(radius)),
+                    // Use a square base shape and let the blur round it so the
+                    // halo stays even around the cover's rounded corners.
+                    .as_shape(rect, CornerRadius::same(0)),
                 );
             }
             let tex_size = visual.texture.size_vec2();
