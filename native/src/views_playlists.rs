@@ -67,7 +67,7 @@ impl App {
                     vec2(sidebar_width, column_height),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        self.draw_playlist_sidebar(ui, ctx);
+                        self.draw_playlist_sidebar(ui, ctx, column_height);
                     },
                 );
                 ui.add_space(gap);
@@ -75,22 +75,39 @@ impl App {
                     vec2(detail_width, column_height),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        self.draw_playlist_detail(ui, ctx);
+                        self.draw_playlist_detail(ui, ctx, column_height);
                     },
                 );
             });
-        } else {
-            self.draw_playlist_sidebar(ui, ctx);
+        } else if self.page_scroll {
+            self.draw_playlist_sidebar(ui, ctx, 0.0);
             ui.add_space(12.0);
-            self.draw_playlist_detail(ui, ctx);
+            self.draw_playlist_detail(ui, ctx, 0.0);
+        } else {
+            // Narrow windows stack the two cards; scroll them internally so
+            // the Playlists tab never overflows as the window is resized.
+            egui::ScrollArea::vertical()
+                .id_salt("playlists-stacked-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.draw_playlist_sidebar(ui, ctx, 0.0);
+                    ui.add_space(12.0);
+                    self.draw_playlist_detail(ui, ctx, 0.0);
+                    ui.add_space(16.0);
+                });
         }
     }
 
-    fn draw_playlist_sidebar(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn draw_playlist_sidebar(&mut self, ui: &mut Ui, ctx: &Context, card_height: f32) {
         let width = ui.available_width();
         let mut ghost: Option<Playlist> = None;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width().max(240.0).min(width));
+            if card_height > 0.0 {
+                let inner_height = (card_height - 40.0).max(160.0);
+                ui.set_min_height(inner_height);
+                ui.set_max_height(inner_height);
+            }
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::hover());
                 widgets::paint_icon(ui.painter(), rect, Icon::Playlist, TEXT);
@@ -355,7 +372,7 @@ impl App {
         }
     }
 
-    fn draw_playlist_detail(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn draw_playlist_detail(&mut self, ui: &mut Ui, ctx: &Context, card_height: f32) {
         let Some(selected_id) = self.selected_playlist.clone() else {
             widgets::card(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -391,6 +408,11 @@ impl App {
 
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width().max(280.0).min(width));
+            if card_height > 0.0 {
+                let inner_height = (card_height - 40.0).max(160.0);
+                ui.set_min_height(inner_height);
+                ui.set_max_height(inner_height);
+            }
             ui.horizontal_top(|ui| {
                 self.covers.draw(
                     ui,

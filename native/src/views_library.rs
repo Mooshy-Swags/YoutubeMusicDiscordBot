@@ -399,7 +399,7 @@ impl App {
                     let mut play_request: Option<i64> = None;
                     let mut remove_request: Option<i64> = None;
                     let mut add_to_modal: Option<PlaylistSong> = None;
-                    let pagination_reserve = if total_pages > 1 { 46.0 } else { 4.0 };
+                    let pagination_reserve = if total_pages > 1 { 56.0 } else { 4.0 };
                     let list_height = if self.page_scroll {
                         (page_items.len() as f32 * 64.0).clamp(120.0, 340.0)
                     } else {

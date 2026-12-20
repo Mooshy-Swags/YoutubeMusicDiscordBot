@@ -603,40 +603,6 @@ impl App {
                             add_connection = true;
                         }
                     });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(110.0, 20.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.label(RichText::new("UI size").size(12.0).color(MUTED));
-                        },
-                    );
-                    let mut scale = self.ui_size;
-                    let response = ui.add(
-                        egui::Slider::new(
-                            &mut scale,
-                            crate::config::UI_SIZE_MIN..=crate::config::UI_SIZE_MAX,
-                        )
-                        .fixed_decimals(2)
-                        .show_value(true),
-                    );
-                    ui.label(RichText::new("×").size(12.0).color(MUTED));
-                    if response.changed() {
-                        self.ui_size = scale.clamp(
-                            crate::config::UI_SIZE_MIN,
-                            crate::config::UI_SIZE_MAX,
-                        );
-                        self.connections.ui_size = self.ui_size;
-                        self.connections.save();
-                        ctx.request_repaint();
-                    }
-                });
-                ui.label(
-                    RichText::new("Default is 1.00×; scales the whole interface.")
-                        .size(11.0)
-                        .color(MUTED_2),
-                );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if button(ui, "Close", ButtonStyle::Ghost, true).clicked() {

@@ -380,7 +380,7 @@ impl App {
         let offset = lyrics.offset.unwrap_or(0.0);
         let position = elapsed + offset;
         let lines = &lyrics.lines;
-        let active_index: i64 = {
+        let mut active_index: i64 = {
             let mut lo = 0usize;
             let mut hi = lines.len() as i64 - 1;
             let mut result: i64 = -1;
@@ -395,6 +395,21 @@ impl App {
             }
             result
         };
+        // Never advance while the previous line still has an unfinished
+        // (blue/current) karaoke word; briefly show its fully white state.
+        while active_index > 0 {
+            let previous = &lines[(active_index - 1) as usize];
+            let last_end = previous
+                .words
+                .iter()
+                .map(|word| word.end)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if last_end.is_finite() && position < last_end + 0.10 {
+                active_index -= 1;
+            } else {
+                break;
+            }
+        }
         let mut scroll_target: Option<usize> = None;
         if self.lyrics_auto_scroll
             && active_index >= 0

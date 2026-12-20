@@ -97,7 +97,7 @@ impl CoverCache {
                 let spread = (size * 0.025).clamp(1.0, 4.0) as u8;
                 painter.add(
                     Shadow {
-                        offset: [0, (size * 0.05).clamp(2.0, 8.0) as i8],
+                        offset: [0, 0],
                         blur,
                         spread,
                         color: Color32::from_rgba_unmultiplied(

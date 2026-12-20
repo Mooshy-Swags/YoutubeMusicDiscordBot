@@ -10,18 +10,18 @@ web/PWA and Electron apps and uses the same dark visual style.
   (saved locally, with automatic WebSocket reconnects and session-expiry logout).
   Multiple server connections are stored and can be switched from the account
   icon (Settings → Connection), or added with **Add new connection…**. The
-  Settings dialog also has a **UI size** slider (default `1.00×`, automatic
-  window scaling is applied on top).
+  interface scales automatically with the window size (proportionally from a
+  reference size, with a readable minimum scale).
 - **Player:** cover art, seek slider, previous/next, ±15 s seek, top/bottom
   jump, loop mode, per-session lyrics toggle, "Open on YouTube" link.
 - **Lyrics:** synced/live lyrics feed with auto-scroll (pauses while scrolling),
   tap-to-seek, word-by-word highlighting, readings/translations toggle and
   Caelestia `.lrc` export when Caelestia is detected running (or
   `DISCORD_MUSIC_LYRICS_DIR` is set).
-- **Queue:** paged list with its own scroll area (top/bottom shadows show when
+- **Queue:** paged list with its own scroll area (top/bottom fades show when
   scrolled) so pagination and page content stay accessible without scrolling
-  the whole page; play/remove/reorder (drag the dotted handle or use the arrows),
-  clear confirmation, download/playlist progress cards, save queue to a
+  the whole page; play/remove/reorder by dragging the dotted handle with a live
+  reorder preview, clear confirmation, download/playlist progress cards, save queue to a
   playlist, and **Add from playlist** to append a saved playlist to the queue.
 - **Search:** search locally with `yt-dlp` to pick a result, then send just that
   video ID through the bot's normal download flow; URLs, playlist links and

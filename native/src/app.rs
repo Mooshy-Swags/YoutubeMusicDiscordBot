@@ -13,10 +13,7 @@ use serde_json::Value;
 use crate::api::{
     ApiClient, ApiError, default_server_url, normalize_server_url, spawn_api, spawn_login, spawn_ws,
 };
-use crate::config::{
-    AppConfig, ConnectionStore, PlaylistSong, PlaylistStore, UI_BASE_SCALE, UI_SIZE_MAX,
-    UI_SIZE_MIN,
-};
+use crate::config::{AppConfig, ConnectionStore, PlaylistSong, PlaylistStore};
 use crate::covers::CoverCache;
 use crate::events::{
     ApiTag, AppEvent, MprisCommand, ResolveTarget, SearchHit, ToastLevel, WsStatus,
@@ -182,7 +179,6 @@ pub struct App {
     pub(crate) search_request: u64,
     pub(crate) search_seq: u64,
     pub(crate) queue_add_busy: bool,
-    pub(crate) ui_size: f32,
     pub(crate) page_scroll: bool,
     auto_zoom: f32,
     last_min_resize: Option<Instant>,
@@ -217,7 +213,6 @@ impl App {
             .map(|c| c.server_url.clone())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(default_server_url);
-        let ui_size = connections.ui_size.clamp(UI_SIZE_MIN, UI_SIZE_MAX);
         let playlists = PlaylistStore::load();
         let selected_playlist = playlists
             .playlists
@@ -270,7 +265,6 @@ impl App {
             search_request: 0,
             search_seq: 0,
             queue_add_busy: false,
-            ui_size,
             page_scroll: false,
             auto_zoom: 1.0,
             last_min_resize: None,
@@ -1331,12 +1325,26 @@ impl App {
     }
 
     fn apply_auto_scale(&mut self, ctx: &Context) {
-        // Use one stable scale (the explicit UI size setting). The layout is
-        // responsive to the window size, so we avoid changing the rasterisation
-        // scale on resize, which caused fractional-zoom border pixelation.
-        let desired = (self.ui_size.clamp(UI_SIZE_MIN, UI_SIZE_MAX) * UI_BASE_SCALE).clamp(0.5, 2.25);
+        // Scale proportionally with the window, using the reference window
+        // size at which the current UI scale was chosen. Clamp the minimum so
+        // controls never become too small to use comfortably.
+        const REFERENCE_WIDTH: f32 = 2446.0;
+        const REFERENCE_HEIGHT: f32 = 1376.0;
+        const REFERENCE_ZOOM: f32 = 1.5;
+        const MIN_ZOOM: f32 = 0.9;
+        const MAX_ZOOM: f32 = 2.25;
         let zoom = ctx.zoom_factor();
-        if (desired - zoom).abs() > 0.001 {
+        let size = ctx.content_rect().size();
+        if size.x <= 1.0 || size.y <= 1.0 {
+            return;
+        }
+        // `size` is in logical points; multiplying by zoom gives a
+        // zoom-independent window size (physical pixels divided by OS scale).
+        let window_w = size.x * zoom;
+        let window_h = size.y * zoom;
+        let ratio = (window_w / REFERENCE_WIDTH).min(window_h / REFERENCE_HEIGHT);
+        let desired = (REFERENCE_ZOOM * ratio).clamp(MIN_ZOOM, MAX_ZOOM);
+        if (desired - zoom).abs() > 0.01 {
             ctx.set_zoom_factor(desired);
             ctx.request_repaint();
         }
