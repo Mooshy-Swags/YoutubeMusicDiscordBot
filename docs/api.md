@@ -1,8 +1,9 @@
 # Local API
 
-The bot can expose a small HTTP + WebSocket API for the bundled client
-(`client/`). It runs inside the bot process on the same asyncio loop, so it
-shares the queue, player and download state with the Discord commands.
+The bot can expose a small HTTP + WebSocket API for the bundled web client
+(`client/`) and the native/Electron desktop apps. It runs inside the bot
+process on the same asyncio loop, so it shares the queue, player and download
+state with the Discord commands.
 
 ## Configuration
 
@@ -76,6 +77,8 @@ missing, `/` returns a short plain-text message with the build command.
 | POST | `/api/queue/remove` | `{number?, last?}` | Remove one song, a range, or the current song |
 | POST | `/api/queue/move` | `{number, to_number}` | Reorder a queued song (app-only action) |
 | POST | `/api/queue/clear` | — | Clear the queue and cancel pending downloads |
+| GET | `/api/queue/export` | — | Export the current queue as `{ids, count}` where `ids` is a comma-separated YouTube ID chain |
+| POST | `/api/queue/import` | `{ids, mode?, title?}` | Queue a YouTube ID chain: `ids` accepts the same comma-separated IDs (or a list/links), `mode` is `append` (default) or `replace`, `title` labels the download batch; replace stops current playback and clears the queue first, then downloads run as usual |
 | POST | `/api/prompts/{id}` | `{index}` | Answer a search / geo-block prompt |
 | DELETE | `/api/prompts/{id}` | — | Cancel a prompt |
 

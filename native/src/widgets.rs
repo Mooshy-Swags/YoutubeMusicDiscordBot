@@ -1,0 +1,900 @@
+use std::f32::consts::PI;
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Margin, Painter,
+    Pos2, Rect, Response, RichText, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
+    Ui, Vec2, pos2, vec2,
+};
+
+pub const BG: Color32 = Color32::from_rgb(9, 11, 16);
+pub const BG_SOFT: Color32 = Color32::from_rgb(15, 18, 25);
+pub const CARD: Color32 = Color32::from_rgb(20, 25, 35);
+pub const CARD_2: Color32 = Color32::from_rgb(26, 33, 48);
+pub const BORDER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
+pub const BORDER_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 38);
+pub const TEXT: Color32 = Color32::from_rgb(243, 246, 251);
+pub const MUTED: Color32 = Color32::from_rgb(154, 165, 184);
+pub const MUTED_2: Color32 = Color32::from_rgb(111, 122, 143);
+pub const ACCENT: Color32 = Color32::from_rgb(88, 101, 242);
+pub const ACCENT_STRONG: Color32 = Color32::from_rgb(71, 82, 196);
+pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(124, 134, 255);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(88, 101, 242, 48);
+pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
+pub const DANGER_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(248, 113, 113, 42);
+pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
+pub const INPUT_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 12);
+pub const TOAST_BG: Color32 = Color32::from_rgb(22, 29, 42);
+
+pub fn setup_style(ctx: &egui::Context) {
+    install_system_fonts(ctx);
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.all_styles_mut(|style| {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = BG;
+        visuals.window_fill = CARD;
+        visuals.extreme_bg_color = BG_SOFT;
+        visuals.faint_bg_color = Color32::from_white_alpha(4);
+        visuals.window_stroke = Stroke::new(1.0, BORDER_STRONG);
+        visuals.window_corner_radius = CornerRadius::same(20);
+        visuals.menu_corner_radius = CornerRadius::same(12);
+        visuals.selection.bg_fill = ACCENT;
+        visuals.selection.stroke = Stroke::new(1.0, TEXT);
+        visuals.hyperlink_color = ACCENT_LIGHT;
+        visuals.override_text_color = Some(TEXT);
+        visuals.widgets.noninteractive.bg_fill = CARD;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.widgets.inactive.bg_fill = CARD_2;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(35, 44, 63);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.widgets.active.bg_fill = ACCENT_SOFT;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+        style.visuals = visuals;
+        style.spacing.item_spacing = vec2(8.0, 8.0);
+        style.spacing.button_padding = vec2(14.0, 9.0);
+        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.text_styles.insert(
+            TextStyle::Heading,
+            FontId::new(28.0, FontFamily::Proportional),
+        );
+        style
+            .text_styles
+            .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+        style.text_styles.insert(
+            TextStyle::Button,
+            FontId::new(14.0, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Small,
+            FontId::new(12.0, FontFamily::Proportional),
+        );
+    });
+}
+
+fn install_system_fonts(ctx: &egui::Context) {
+    use std::sync::Arc;
+
+    let mut fonts = egui::FontDefinitions::default();
+
+    let sans_candidates = [
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/adwaita/AdwaitaSans-Regular.ttf",
+    ];
+    for path in sans_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "ui-sans".to_string(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "ui-sans".to_string());
+            break;
+        }
+    }
+
+    let cjk_candidates = [
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
+    ];
+    for path in cjk_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "cjk".to_string(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("cjk".to_string());
+            }
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Play,
+    Pause,
+    Prev,
+    Next,
+    Rewind15,
+    Forward15,
+    Top,
+    Bottom,
+    Loop,
+    LoopOne,
+    Lyrics,
+    Translate,
+    Queue,
+    Playlist,
+    Search,
+    Music,
+    Headphones,
+    Trash,
+    Up,
+    Down,
+    Plus,
+    Close,
+    Youtube,
+    Save,
+    Download,
+    External,
+    Drag,
+    User,
+    Check,
+}
+
+fn pt(rect: Rect, x: f32, y: f32) -> Pos2 {
+    pos2(
+        rect.left() + rect.width() * x,
+        rect.top() + rect.height() * y,
+    )
+}
+
+fn line(painter: &Painter, rect: Rect, x1: f32, y1: f32, x2: f32, y2: f32, stroke: Stroke) {
+    painter.line_segment([pt(rect, x1, y1), pt(rect, x2, y2)], stroke);
+}
+
+fn triangle(painter: &Painter, rect: Rect, points: [(f32, f32); 3], color: Color32) {
+    let points = points.iter().map(|(x, y)| pt(rect, *x, *y)).collect();
+    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    let stroke = Stroke::new((rect.width() * 0.085).clamp(1.4, 2.4), color);
+    match icon {
+        Icon::Play => {
+            triangle(
+                painter,
+                rect,
+                [(0.34, 0.22), (0.34, 0.78), (0.79, 0.5)],
+                color,
+            );
+        }
+        Icon::Pause => {
+            painter.rect_filled(
+                Rect::from_min_max(pt(rect, 0.28, 0.2), pt(rect, 0.44, 0.8)),
+                CornerRadius::same(2),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pt(rect, 0.56, 0.2), pt(rect, 0.72, 0.8)),
+                CornerRadius::same(2),
+                color,
+            );
+        }
+        Icon::Prev => {
+            painter.rect_filled(
+                Rect::from_min_max(pt(rect, 0.18, 0.22), pt(rect, 0.28, 0.78)),
+                CornerRadius::same(1),
+                color,
+            );
+            triangle(
+                painter,
+                rect,
+                [(0.78, 0.22), (0.78, 0.78), (0.34, 0.5)],
+                color,
+            );
+        }
+        Icon::Next => {
+            painter.rect_filled(
+                Rect::from_min_max(pt(rect, 0.72, 0.22), pt(rect, 0.82, 0.78)),
+                CornerRadius::same(1),
+                color,
+            );
+            triangle(
+                painter,
+                rect,
+                [(0.22, 0.22), (0.22, 0.78), (0.66, 0.5)],
+                color,
+            );
+        }
+        Icon::Rewind15 | Icon::Forward15 => {
+            let center = rect.center();
+            let radius = rect.width() * 0.35;
+            painter.circle_stroke(center, radius, stroke);
+            let label = "15";
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                label,
+                FontId::new(rect.width() * 0.33, FontFamily::Proportional),
+                color,
+            );
+            if icon == Icon::Rewind15 {
+                line(painter, rect, 0.2, 0.3, 0.2, 0.15, stroke);
+                line(painter, rect, 0.2, 0.15, 0.36, 0.15, stroke);
+            } else {
+                line(painter, rect, 0.8, 0.3, 0.8, 0.15, stroke);
+                line(painter, rect, 0.8, 0.15, 0.64, 0.15, stroke);
+            }
+        }
+        Icon::Top => {
+            line(painter, rect, 0.24, 0.22, 0.76, 0.22, stroke);
+            triangle(
+                painter,
+                rect,
+                [(0.5, 0.38), (0.28, 0.7), (0.72, 0.7)],
+                color,
+            );
+        }
+        Icon::Bottom => {
+            line(painter, rect, 0.24, 0.78, 0.76, 0.78, stroke);
+            triangle(
+                painter,
+                rect,
+                [(0.5, 0.62), (0.28, 0.3), (0.72, 0.3)],
+                color,
+            );
+        }
+        Icon::Loop | Icon::LoopOne => {
+            line(painter, rect, 0.24, 0.36, 0.72, 0.36, stroke);
+            line(painter, rect, 0.72, 0.36, 0.64, 0.26, stroke);
+            line(painter, rect, 0.72, 0.36, 0.64, 0.46, stroke);
+            line(painter, rect, 0.76, 0.64, 0.28, 0.64, stroke);
+            line(painter, rect, 0.28, 0.64, 0.36, 0.54, stroke);
+            line(painter, rect, 0.28, 0.64, 0.36, 0.74, stroke);
+            if icon == Icon::LoopOne {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "1",
+                    FontId::new(rect.width() * 0.34, FontFamily::Proportional),
+                    color,
+                );
+            }
+        }
+        Icon::Lyrics => {
+            for y in [0.26, 0.42, 0.58, 0.74] {
+                line(painter, rect, 0.2, y, 0.8, y, stroke);
+            }
+        }
+        Icon::Translate => {
+            let center = rect.center();
+            painter.circle_stroke(center, rect.width() * 0.34, stroke);
+            line(painter, rect, 0.18, 0.5, 0.82, 0.5, stroke);
+            line(painter, rect, 0.5, 0.16, 0.5, 0.84, stroke);
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let angle = t * std::f32::consts::TAU;
+                    pos2(
+                        center.x + (rect.width() * 0.16) * angle.cos(),
+                        center.y + (rect.height() * 0.34) * angle.sin(),
+                    )
+                })
+                .collect();
+            painter.add(Shape::line(pts, Stroke::new(stroke.width * 0.8, color)));
+        }
+        Icon::Queue => {
+            for y in [0.28, 0.46, 0.64] {
+                line(painter, rect, 0.18, y, 0.62, y, stroke);
+            }
+            let center = pt(rect, 0.68, 0.7);
+            painter.circle_filled(center, rect.width() * 0.075, color);
+            line(painter, rect, 0.745, 0.7, 0.745, 0.42, stroke);
+            line(painter, rect, 0.745, 0.42, 0.87, 0.36, stroke);
+        }
+        Icon::Playlist => {
+            for y in [0.28, 0.46, 0.64] {
+                line(painter, rect, 0.18, y, 0.66, y, stroke);
+            }
+            triangle(
+                painter,
+                rect,
+                [(0.74, 0.25), (0.74, 0.7), (0.92, 0.475)],
+                color,
+            );
+        }
+        Icon::Search => {
+            let center = pt(rect, 0.44, 0.44);
+            let radius = rect.width() * 0.25;
+            painter.circle_stroke(center, radius, stroke);
+            line(painter, rect, 0.63, 0.63, 0.84, 0.84, stroke);
+        }
+        Icon::Music => {
+            let center = pt(rect, 0.34, 0.74);
+            painter.circle_filled(center, rect.width() * 0.12, color);
+            line(painter, rect, 0.43, 0.74, 0.43, 0.22, stroke);
+            line(painter, rect, 0.43, 0.22, 0.76, 0.15, stroke);
+            line(painter, rect, 0.76, 0.15, 0.76, 0.6, stroke);
+            painter.circle_filled(pt(rect, 0.67, 0.62), rect.width() * 0.1, color);
+        }
+        Icon::Headphones => {
+            let center = pt(rect, 0.5, 0.54);
+            let radius = rect.width() * 0.32;
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    let angle = PI + t * PI;
+                    pos2(
+                        center.x + radius * angle.cos(),
+                        center.y + radius * angle.sin(),
+                    )
+                })
+                .collect();
+            painter.add(Shape::line(pts, stroke));
+            painter.rect_filled(
+                Rect::from_min_max(pt(rect, 0.16, 0.5), pt(rect, 0.3, 0.8)),
+                CornerRadius::same(3),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pt(rect, 0.7, 0.5), pt(rect, 0.84, 0.8)),
+                CornerRadius::same(3),
+                color,
+            );
+        }
+        Icon::Trash => {
+            line(painter, rect, 0.2, 0.28, 0.8, 0.28, stroke);
+            line(painter, rect, 0.4, 0.28, 0.4, 0.18, stroke);
+            line(painter, rect, 0.4, 0.18, 0.6, 0.18, stroke);
+            line(painter, rect, 0.6, 0.18, 0.6, 0.28, stroke);
+            line(painter, rect, 0.29, 0.28, 0.35, 0.84, stroke);
+            line(painter, rect, 0.35, 0.84, 0.65, 0.84, stroke);
+            line(painter, rect, 0.65, 0.84, 0.71, 0.28, stroke);
+            line(painter, rect, 0.43, 0.4, 0.43, 0.7, stroke);
+            line(painter, rect, 0.57, 0.4, 0.57, 0.7, stroke);
+        }
+        Icon::Up => {
+            line(painter, rect, 0.28, 0.6, 0.5, 0.36, stroke);
+            line(painter, rect, 0.5, 0.36, 0.72, 0.6, stroke);
+        }
+        Icon::Down => {
+            line(painter, rect, 0.28, 0.4, 0.5, 0.64, stroke);
+            line(painter, rect, 0.5, 0.64, 0.72, 0.4, stroke);
+        }
+        Icon::Plus => {
+            line(painter, rect, 0.5, 0.22, 0.5, 0.78, stroke);
+            line(painter, rect, 0.22, 0.5, 0.78, 0.5, stroke);
+        }
+        Icon::Close => {
+            line(painter, rect, 0.26, 0.26, 0.74, 0.74, stroke);
+            line(painter, rect, 0.74, 0.26, 0.26, 0.74, stroke);
+        }
+        Icon::Youtube => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(rect, 0.1, 0.24), pt(rect, 0.9, 0.76)),
+                CornerRadius::same(5),
+                stroke,
+                StrokeKind::Inside,
+            );
+            triangle(
+                painter,
+                rect,
+                [(0.43, 0.37), (0.43, 0.63), (0.66, 0.5)],
+                color,
+            );
+        }
+        Icon::Save => {
+            line(painter, rect, 0.27, 0.16, 0.73, 0.16, stroke);
+            line(painter, rect, 0.73, 0.16, 0.73, 0.84, stroke);
+            line(painter, rect, 0.73, 0.84, 0.5, 0.68, stroke);
+            line(painter, rect, 0.5, 0.68, 0.27, 0.84, stroke);
+            line(painter, rect, 0.27, 0.84, 0.27, 0.16, stroke);
+        }
+        Icon::Download => {
+            line(painter, rect, 0.5, 0.16, 0.5, 0.62, stroke);
+            line(painter, rect, 0.32, 0.46, 0.5, 0.64, stroke);
+            line(painter, rect, 0.68, 0.46, 0.5, 0.64, stroke);
+            line(painter, rect, 0.2, 0.76, 0.2, 0.84, stroke);
+            line(painter, rect, 0.2, 0.84, 0.8, 0.84, stroke);
+            line(painter, rect, 0.8, 0.84, 0.8, 0.76, stroke);
+        }
+        Icon::External => {
+            line(painter, rect, 0.22, 0.8, 0.22, 0.38, stroke);
+            line(painter, rect, 0.22, 0.38, 0.5, 0.38, stroke);
+            line(painter, rect, 0.42, 0.22, 0.8, 0.22, stroke);
+            line(painter, rect, 0.8, 0.22, 0.8, 0.6, stroke);
+            line(painter, rect, 0.82, 0.18, 0.52, 0.48, stroke);
+        }
+        Icon::Drag => {
+            for x in [0.34, 0.66] {
+                for y in [0.28, 0.5, 0.72] {
+                    painter.circle_filled(pt(rect, x, y), rect.width() * 0.055, color);
+                }
+            }
+        }
+        Icon::User => {
+            painter.circle_stroke(pt(rect, 0.5, 0.34), rect.width() * 0.17, stroke);
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let angle = PI + t * PI;
+                    pos2(
+                        rect.center().x + (rect.width() * 0.33) * angle.cos(),
+                        rect.top() + (rect.height() * 0.86),
+                    )
+                })
+                .collect();
+            painter.add(Shape::line(pts, stroke));
+        }
+        Icon::Check => {
+            line(painter, rect, 0.2, 0.52, 0.42, 0.74, stroke);
+            line(painter, rect, 0.42, 0.74, 0.82, 0.28, stroke);
+        }
+    }
+}
+
+pub fn logo_mark(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same((size * 0.27) as u8), ACCENT);
+    let icon_rect = rect.shrink(size * 0.2);
+    paint_icon(painter, icon_rect, Icon::Headphones, Color32::WHITE);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Primary,
+    Ghost,
+    Danger,
+    Active,
+}
+
+pub fn button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool) -> Response {
+    let font = FontId::new(13.5, FontFamily::Proportional);
+    let color = if !enabled {
+        MUTED_2
+    } else {
+        match style {
+            ButtonStyle::Primary => Color32::WHITE,
+            ButtonStyle::Danger => Color32::from_rgb(254, 202, 202),
+            ButtonStyle::Active => ACCENT_LIGHT,
+            ButtonStyle::Ghost => TEXT,
+        }
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let padding_x = 17.0;
+    let height = 38.0;
+    let width = (galley.size().x + padding_x * 2.0).max(38.0);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, height),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let fill = match style {
+        ButtonStyle::Primary => {
+            if enabled {
+                if hovered {
+                    Color32::from_rgb(107, 119, 255)
+                } else {
+                    ACCENT
+                }
+            } else {
+                Color32::from_rgba_unmultiplied_const(88, 101, 242, 60)
+            }
+        }
+        ButtonStyle::Ghost => {
+            if hovered {
+                Color32::from_rgba_unmultiplied_const(255, 255, 255, 24)
+            } else {
+                Color32::from_rgba_unmultiplied_const(255, 255, 255, 9)
+            }
+        }
+        ButtonStyle::Danger => {
+            if hovered {
+                Color32::from_rgba_unmultiplied_const(248, 113, 113, 70)
+            } else {
+                DANGER_SOFT
+            }
+        }
+        ButtonStyle::Active => ACCENT_SOFT,
+    };
+    let stroke = match style {
+        ButtonStyle::Primary => Stroke::NONE,
+        ButtonStyle::Active => Stroke::new(1.0, ACCENT),
+        ButtonStyle::Danger => Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied_const(248, 113, 113, 140),
+        ),
+        ButtonStyle::Ghost => Stroke::new(1.0, BORDER_STRONG),
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(19), fill);
+    if stroke != Stroke::NONE {
+        painter.rect_stroke(rect, CornerRadius::same(19), stroke, StrokeKind::Inside);
+    }
+    let pos = rect.center() - galley.size() * 0.5;
+    painter.galley(pos, galley, color);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    diameter: f32,
+    enabled: bool,
+    active: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::splat(diameter),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let painter = ui.painter();
+    if active || hovered {
+        let fill = if active {
+            ACCENT_SOFT
+        } else {
+            Color32::from_rgba_unmultiplied_const(255, 255, 255, 22)
+        };
+        painter.circle_filled(rect.center(), diameter * 0.5, fill);
+    }
+    let color = if !enabled {
+        Color32::from_rgba_unmultiplied_const(154, 165, 184, 110)
+    } else if active {
+        ACCENT_LIGHT
+    } else {
+        TEXT
+    };
+    paint_icon(painter, rect.shrink(diameter * 0.2), icon, color);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn labeled_icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    enabled: bool,
+) -> Response {
+    let font = FontId::new(12.5, FontFamily::Proportional);
+    let color = if !enabled {
+        MUTED_2
+    } else if active {
+        ACCENT_LIGHT
+    } else {
+        MUTED
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let width = 14.0 + 18.0 + 7.0 + galley.size().x + 13.0;
+    let height = 36.0;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, height),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let fill = if active {
+        ACCENT_SOFT
+    } else if hovered {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 8)
+    };
+    let border = if active {
+        Stroke::new(1.0, ACCENT)
+    } else {
+        Stroke::new(1.0, BORDER)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(18), fill);
+    painter.rect_stroke(rect, CornerRadius::same(18), border, StrokeKind::Inside);
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 14.0 + 9.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    paint_icon(
+        painter,
+        icon_rect,
+        icon,
+        if enabled { color } else { MUTED_2 },
+    );
+    let text_pos = pos2(
+        rect.left() + 14.0 + 18.0 + 7.0,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, galley, color);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn nav_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    badge: Option<i64>,
+) -> Response {
+    let font = FontId::new(13.5, FontFamily::Proportional);
+    let color = if active { TEXT } else { MUTED };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let badge_extra = if badge.is_some() { 24.0 } else { 0.0 };
+    let width = 16.0 + 20.0 + 7.0 + galley.size().x + 14.0 + badge_extra;
+    let height = 38.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let hovered = response.hovered();
+    let fill = if active {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 24)
+    } else if hovered {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 12)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(19), fill);
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 16.0 + 10.0, rect.center().y),
+        Vec2::splat(20.0),
+    );
+    paint_icon(painter, icon_rect, icon, color);
+    let text_pos = pos2(
+        rect.left() + 16.0 + 20.0 + 7.0,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, galley, color);
+    if let Some(count) = badge {
+        let text = count.to_string();
+        let badge_font = FontId::new(10.5, FontFamily::Proportional);
+        let badge_galley = painter.layout_no_wrap(text, badge_font, Color32::WHITE);
+        let badge_w = (badge_galley.size().x + 10.0).max(19.0);
+        let badge_rect = Rect::from_min_size(
+            pos2(rect.right() - badge_w - 10.0, rect.center().y - 9.5),
+            vec2(badge_w, 19.0),
+        );
+        painter.rect_filled(badge_rect, CornerRadius::same(10), ACCENT);
+        painter.galley(
+            badge_rect.center() - badge_galley.size() * 0.5,
+            badge_galley,
+            Color32::WHITE,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn bottom_nav_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    badge: Option<i64>,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 52.0), Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        Color32::from_rgba_unmultiplied_const(88, 101, 242, 20)
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, CornerRadius::same(14), fill);
+    let color = if active { ACCENT_LIGHT } else { MUTED_2 };
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.center().x, rect.center().y - 8.0),
+        Vec2::splat(21.0),
+    );
+    paint_icon(painter, icon_rect, icon, color);
+    painter.text(
+        pos2(rect.center().x, rect.bottom() - 11.0),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(10.5, FontFamily::Proportional),
+        color,
+    );
+    if let Some(count) = badge {
+        let badge_rect = Rect::from_center_size(
+            pos2(rect.center().x + 14.0, rect.center().y - 13.0),
+            vec2(18.0, 16.0),
+        );
+        painter.rect_filled(badge_rect, CornerRadius::same(8), ACCENT);
+        painter.text(
+            badge_rect.center(),
+            Align2::CENTER_CENTER,
+            count.min(999).to_string(),
+            FontId::new(9.5, FontFamily::Proportional),
+            Color32::WHITE,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> egui::InnerResponse<()> {
+    Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(22)
+        .inner_margin(Margin::same(20))
+        .shadow(Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(70),
+        })
+        .show(ui, add_contents)
+}
+
+pub fn text_input(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    password: bool,
+) -> Response {
+    let frame = Frame::new()
+        .fill(INPUT_BG)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(12, 10));
+    frame
+        .show(ui, |ui| {
+            ui.add_sized(
+                [width, 22.0],
+                TextEdit::singleline(value)
+                    .id(id)
+                    .frame(Frame::NONE)
+                    .password(password)
+                    .hint_text(hint)
+                    .desired_width(width),
+            )
+        })
+        .inner
+}
+
+pub fn multiline_input(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    rows: usize,
+) -> Response {
+    let frame = Frame::new()
+        .fill(INPUT_BG)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(12, 10));
+    frame
+        .show(ui, |ui| {
+            ui.add_sized(
+                [width, (rows as f32) * 20.0],
+                TextEdit::multiline(value)
+                    .id(id)
+                    .frame(Frame::NONE)
+                    .hint_text(hint)
+                    .desired_width(width),
+            )
+        })
+        .inner
+}
+
+pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+    let font = FontId::new(11.5, FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let size = vec2(galley.size().x + 18.0, 24.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(12), bg);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, fg);
+}
+
+pub fn eyebrow(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .size(11.0)
+            .strong()
+            .color(ACCENT_LIGHT),
+    );
+}
+
+pub fn section_title(ui: &mut Ui, icon: Icon, title: &str, subtitle: Option<&str>) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        paint_icon(ui.painter(), rect, icon, TEXT);
+        ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
+        if let Some(subtitle) = subtitle {
+            ui.label(RichText::new(subtitle).size(12.0).color(MUTED_2));
+        }
+    });
+}
+
+pub fn hline(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, BORDER);
+}
+
+pub fn progress_bar(ui: &mut Ui, fraction: f32, height: f32, color: Color32) {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same((height * 0.5) as u8),
+        Color32::from_white_alpha(18),
+    );
+    if fraction > 0.0 {
+        let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height()));
+        painter.rect_filled(fill_rect, CornerRadius::same((height * 0.5) as u8), color);
+    }
+}
+
+pub fn toast(ui: &mut Ui, message: &str, level: crate::events::ToastLevel, on_close: &mut bool) {
+    let (accent, bg) = match level {
+        crate::events::ToastLevel::Info => (ACCENT_LIGHT, TOAST_BG),
+        crate::events::ToastLevel::Success => (Color32::from_rgb(74, 222, 128), TOAST_BG),
+        crate::events::ToastLevel::Error => (DANGER, Color32::from_rgb(45, 24, 28)),
+    };
+    Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, accent))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(message).size(13.0).color(TEXT));
+                if ui
+                    .add(egui::Button::new(RichText::new("✕").size(12.0).color(MUTED)).frame(false))
+                    .clicked()
+                {
+                    *on_close = true;
+                }
+            });
+        });
+}
+
+pub fn icon_close(ui: &mut Ui) -> bool {
+    icon_button(ui, Icon::Close, 34.0, true, false).clicked()
+}

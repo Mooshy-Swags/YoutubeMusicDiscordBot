@@ -3,8 +3,10 @@ import json
 import math
 import os
 import random
+import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 
 from . import lyrics, music
 from .config import env_bool, env_float, env_int
@@ -683,10 +685,10 @@ async def playlist_batches():
             })
         return result
 
-async def _add_id_playlist(ids, requester_id=None):
+async def _add_id_playlist(ids, requester_id=None, title="Custom playlist"):
     """Build a pseudo-playlist download batch from bare YouTube video IDs."""
     global _next_playlist_batch_id
-    title = "Custom playlist"
+    title = str(title or "Custom playlist").strip() or "Custom playlist"
     _next_playlist_batch_id += 1
     batch_id = _next_playlist_batch_id
     batch = {
@@ -1123,5 +1125,64 @@ def clear_queue():
     queue_generation += 1
     trash_songs(removed_songs)
     save_cache()
+
+
+# ── Queue ID chain exchange ─────────────────────────────────────────────────
+# The same comma-separated YouTube video IDs accepted by /play.
+
+_ID_CHAIN_SPLIT_RE = re.compile(r"[\s,]+")
+
+
+def export_queue_ids():
+    """Return the current queue as a comma-separated YouTube ID chain."""
+    ids = []
+    for song, song_id in zip(songs_queue, id_queue):
+        value = song_id or (song.get("song_id") if isinstance(song, dict) else None)
+        value = str(value or "").strip()
+        if value and music.parse_video_id_list(value):
+            ids.append(value)
+    return ",".join(ids)
+
+
+def parse_id_chain(value):
+    """Parse a comma/whitespace separated string or list of YouTube IDs/links."""
+    if isinstance(value, (list, tuple)):
+        parts = [str(part).strip() for part in value if str(part).strip()]
+    elif isinstance(value, str):
+        parts = [part for part in _ID_CHAIN_SPLIT_RE.split(value.strip()) if part]
+    else:
+        return []
+    ids = []
+    for part in parts:
+        parsed = music.parse_video_id_list(part)
+        if parsed:
+            ids.extend(parsed)
+            continue
+        if "youtu" not in part:
+            continue
+        url = part if "://" in part else "https://" + part
+        try:
+            parsed_url = urlparse(url)
+        except Exception:
+            continue
+        found = (parse_qs(parsed_url.query).get("v") or [None])[0]
+        if not found and parsed_url.netloc.endswith("youtu.be"):
+            found = parsed_url.path.lstrip("/").split("/")[0] or None
+        if found and music.parse_video_id_list(found):
+            ids.append(found)
+    return ids
+
+
+async def import_playlist_ids(ids, requester_id=None, title="Imported playlist",
+                              append=False):
+    """Queue a list of YouTube IDs, optionally replacing the current queue."""
+    video_ids = [str(video_id).strip() for video_id in (ids or []) if str(video_id).strip()]
+    if not video_ids:
+        return None
+    if not append:
+        clear_queue()
+    return await _add_id_playlist(
+        video_ids, requester_id=requester_id, title=title,
+    )
 
 
