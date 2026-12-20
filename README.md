@@ -434,11 +434,14 @@ the lyrics themselves (presence of kana ⇒ Japanese, Hangul ⇒ Korean,
 otherwise Han characters ⇒ Chinese; a song-level language disambiguates
 kanji-only Japanese lines), and both lines are bolded together when active.
 A **🌐** button on the Discord panel and a **Translation** button in the app
-switch the secondary lyric line from readings to translations. Translations
-prefer a translation supplied by the lyrics source (NetEase's `tlyric`) when
-translating to Chinese, otherwise use Google Translate's public web endpoint
-to `LYRICS_TRANSLATION_TARGET`, falling back to the supplied translation if
-the translator is unavailable; results are cached per song. Every lyric line is
+switch the secondary lyric line from readings to translations. Japanese,
+Chinese and Korean keep their explicit source-language pipeline; all other
+languages use Google Translate's automatic language detection, and songs
+already in the target language are left untranslated. Translations prefer a
+translation supplied by the lyrics source (NetEase's `tlyric`) when translating
+to Chinese, otherwise use Google Translate's public web endpoint to
+`LYRICS_TRANSLATION_TARGET`, falling back to the supplied translation if the
+translator is unavailable; results are cached per song. Every lyric line is
 separated by a blank line in all songs, while each romaji/Japanese pair stays
 grouped together. Use `/refreshlyrics` to ignore cached files and force a fresh
 lookup for every queue song. Removed songs lose their cached lyrics when

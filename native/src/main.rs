@@ -22,7 +22,7 @@ use eframe::egui;
 fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1180.0, 820.0])
-        .with_min_inner_size([380.0, 560.0])
+        .with_min_inner_size([720.0, 600.0])
         .with_title("Discord Music Remote")
         .with_app_id("discord-music-remote-native");
     if let Ok(icon) =

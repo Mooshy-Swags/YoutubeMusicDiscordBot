@@ -47,6 +47,71 @@ pub fn weighted_galley(
     painter.layout_job(job)
 }
 
+pub fn layout_truncated(
+    painter: &Painter,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    weight: f32,
+    max_width: f32,
+) -> Arc<Galley> {
+    let format = TextFormat {
+        font_id,
+        color,
+        coords: VariationCoords::new([(b"wght", weight)]),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::single_section(text.to_string(), format);
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Paint a two-line title/subtitle block vertically centered in `rect`.
+pub fn paint_two_line(
+    painter: &Painter,
+    rect: Rect,
+    title: &str,
+    subtitle: &str,
+    title_size: f32,
+    title_color: Color32,
+    subtitle_size: f32,
+    subtitle_color: Color32,
+) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let title_galley = layout_truncated(
+        painter,
+        title,
+        FontId::new(title_size, FontFamily::Proportional),
+        title_color,
+        600.0,
+        rect.width(),
+    );
+    let subtitle_galley = layout_truncated(
+        painter,
+        subtitle,
+        FontId::new(subtitle_size, FontFamily::Proportional),
+        subtitle_color,
+        450.0,
+        rect.width(),
+    );
+    let gap = 2.0;
+    let total = title_galley.size().y + gap + subtitle_galley.size().y;
+    let top = rect.center().y - total * 0.5;
+    painter.galley(pos2(rect.left(), top), title_galley.clone(), title_color);
+    painter.galley(
+        pos2(rect.left(), top + title_galley.size().y + gap),
+        subtitle_galley,
+        subtitle_color,
+    );
+}
+
 fn make_gradient_texture(
     ctx: &egui::Context,
     name: &str,
@@ -243,6 +308,13 @@ fn paint_scroll_fades<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R
 pub fn setup_style(ctx: &egui::Context) {
     install_system_fonts(ctx);
     ctx.set_theme(egui::ThemePreference::Dark);
+    // Keep rounded borders anti-aliased instead of snapping them to the
+    // physical pixel grid, which made fractional UI scales look jagged.
+    ctx.tessellation_options_mut(|options| {
+        options.feathering = true;
+        options.feathering_size_in_pixels = 1.0;
+        options.round_rects_to_pixels = false;
+    });
     ctx.all_styles_mut(|style| {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
@@ -342,7 +414,15 @@ fn install_system_fonts(ctx: &egui::Context) {
 
 /// Paint the same dark radial-gradient backdrop as the web client's body CSS.
 pub fn paint_app_background(ui: &Ui) {
-    let rect = ui.max_rect();
+    paint_app_background_rect(ui.painter(), ui.max_rect());
+}
+
+/// Paint the backdrop using a window-wide rect so topbar and page panels line up.
+pub fn paint_app_background_window(ui: &Ui, rect: Rect) {
+    paint_app_background_rect(ui.painter(), rect);
+}
+
+pub fn paint_app_background_rect(painter: &Painter, rect: Rect) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
@@ -414,7 +494,7 @@ pub fn paint_app_background(ui: &Ui) {
             mesh.add_triangle(b, d, c);
         }
     }
-    ui.painter().add(Shape::mesh(mesh));
+    painter.add(Shape::mesh(mesh));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1234,21 +1314,9 @@ pub fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> egui::InnerRespo
             Stroke::new(1.0, BORDER),
             StrokeKind::Inside,
         );
-        let highlight = RectShape::new(
-            rect.shrink(1.0),
-            CornerRadius::same(21),
-            Color32::TRANSPARENT,
-            Stroke::new(1.0, Color32::from_white_alpha(14)),
-            StrokeKind::Inside,
-        );
         painter.set(
             where_to_put_background,
-            Shape::Vec(vec![
-                Shape::from(shadow),
-                Shape::from(bg),
-                border,
-                Shape::from(highlight),
-            ]),
+            Shape::Vec(vec![Shape::from(shadow), Shape::from(bg), border]),
         );
     }
     inner

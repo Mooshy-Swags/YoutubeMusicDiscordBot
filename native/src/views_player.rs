@@ -24,7 +24,7 @@ impl App {
         let fixed_height = !self.page_scroll;
         if width >= 980.0 {
             let gap = 18.0;
-            let left_width = ((width - gap) * 0.54).max(380.0);
+            let left_width = ((width - gap) * 0.58).max(380.0);
             let right_width = (width - gap - left_width).max(320.0);
             let lyrics_height = if fixed_height {
                 (ui.available_height() - 16.0).clamp(360.0, 820.0)
@@ -409,6 +409,12 @@ impl App {
         let now = Instant::now();
 
         let scroll_height = (body_height - 38.0).max(100.0);
+        let song_key = state
+            .current
+            .song
+            .as_ref()
+            .and_then(|current| current.song.song_id.clone())
+            .unwrap_or_default();
         let mut active_row_rect: Option<egui::Rect> = None;
         let output = widgets::scrollable_show(ui, Id::new("lyrics-scroll"), scroll_height, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -422,6 +428,16 @@ impl App {
             for (index, line) in lines.iter().enumerate() {
                 let active = index as i64 == active_index;
                 let past = (index as i64) < active_index;
+                let active_anim = ctx.animate_bool_with_time(
+                    Id::new(("lyric-active", song_key.as_str(), index)),
+                    active,
+                    0.22,
+                );
+                let past_anim = ctx.animate_bool_with_time(
+                    Id::new(("lyric-past", song_key.as_str(), index)),
+                    past,
+                    0.22,
+                );
                 let secondary = if translation_mode {
                     line.translation
                         .as_deref()
@@ -436,64 +452,66 @@ impl App {
                         .as_deref()
                         .filter(|text| !text.trim().is_empty())
                 };
-                let line_color = if active {
-                    Color32::WHITE
-                } else if past {
-                    MUTED_2.gamma_multiply(0.72)
-                } else {
-                    MUTED_2
-                };
+                let past_color = Color32::from_rgba_unmultiplied(111, 122, 143, 185);
+                let rest_color = mix_color(MUTED_2, past_color, past_anim);
+                let line_color = mix_color(rest_color, Color32::WHITE, active_anim);
                 let row = Frame::new()
-                    .fill(if active {
-                        Color32::from_rgba_unmultiplied_const(88, 101, 242, 22)
-                    } else {
-                        Color32::TRANSPARENT
-                    })
+                    .fill(Color32::from_rgba_unmultiplied(
+                        88,
+                        101,
+                        242,
+                        (28.0 * active_anim).round().clamp(0.0, 255.0) as u8,
+                    ))
                     .corner_radius(12)
-                    .shadow(egui::Shadow {
-                        offset: [0, 2],
-                        blur: 6,
-                        spread: 0,
-                        color: Color32::from_black_alpha(38),
-                    })
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical(|ui| {
                             if let Some(secondary) = secondary {
-                                let secondary_color = if active {
-                                    Color32::from_rgb(205, 211, 255)
-                                } else {
-                                    line_color.gamma_multiply(0.78)
-                                };
+                                let base_secondary = line_color.gamma_multiply(0.78);
+                                let active_secondary = Color32::from_rgb(205, 211, 255);
+                                let secondary_color =
+                                    mix_color(base_secondary, active_secondary, active_anim);
                                 ui.add(
                                     Label::new(
                                         RichText::new(secondary)
-                                            .size(12.0)
-                                            .variation("wght", 500.0)
+                                            .size(12.0 + 0.6 * active_anim)
+                                            .variation("wght", 500.0 + 60.0 * active_anim)
                                             .color(secondary_color),
                                     )
                                     .wrap(),
                                 );
                             }
-                            let size = if active { 16.5 } else { 15.0 };
-                            if active && !line.words.is_empty() {
+                            let size = 15.0 + (17.5 - 15.0) * active_anim;
+                            if !line.words.is_empty() && active_anim > 0.001 {
                                 let mut job = LayoutJob::default();
+                                let upcoming = Color32::from_rgba_unmultiplied(255, 255, 255, 125);
+                                let fade = 0.10;
                                 for word in &line.words {
-                                    let color = if position >= word.end {
-                                        Color32::WHITE
+                                    let word_color = if position >= word.end {
+                                        let t = (((position - word.end) / fade).clamp(0.0, 1.0))
+                                            as f32;
+                                        mix_color(ACCENT_LIGHT, Color32::WHITE, t)
                                     } else if position >= word.start {
-                                        ACCENT_LIGHT
+                                        let t = (((position - word.start) / fade)
+                                            .clamp(0.0, 1.0))
+                                            as f32;
+                                        mix_color(upcoming, ACCENT_LIGHT, t)
                                     } else {
-                                        Color32::from_white_alpha(125)
+                                        upcoming
                                     };
+                                    let color =
+                                        mix_color(word_color, line_color, 1.0 - active_anim);
                                     job.append(
                                         &word.text,
                                         0.0,
                                         TextFormat {
                                             font_id: FontId::proportional(size),
                                             color,
-                                            coords: VariationCoords::new([(b"wght", 600.0)]),
+                                            coords: VariationCoords::new([(
+                                                b"wght",
+                                                600.0 + 80.0 * active_anim,
+                                            )]),
                                             ..Default::default()
                                         },
                                     );
@@ -506,7 +524,7 @@ impl App {
                                             .size(size)
                                             .color(line_color)
                                             .strong()
-                                            .variation("wght", 600.0),
+                                            .variation("wght", 600.0 + 80.0 * active_anim),
                                     )
                                     .wrap(),
                                 );
@@ -524,12 +542,6 @@ impl App {
                         egui::CornerRadius::same(12),
                         Color32::from_white_alpha(10),
                     );
-                    ui.painter().rect_stroke(
-                        row_rect.shrink(0.5),
-                        egui::CornerRadius::same(12),
-                        Stroke::new(1.0, Color32::from_white_alpha(36)),
-                        egui::StrokeKind::Inside,
-                    );
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if can_seek && row_response.clicked() {
@@ -542,12 +554,7 @@ impl App {
         });
 
         if let Some(target) = seek_to {
-            self.post(
-                ctx,
-                "/api/seek",
-                Some(serde_json::json!({ "position": target })),
-                ApiTag::Silent,
-            );
+            self.seek_local(ctx, target);
         }
         let active_visible = active_row_rect
             .map(|rect| rect.intersects(output.inner_rect))
@@ -568,6 +575,21 @@ impl App {
             });
         }
     }
+}
+
+fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
 fn lyrics_status_message(ui: &mut Ui, message: &str, big: Option<bool>) {
@@ -729,6 +751,7 @@ fn draw_progress(
         },
         Color32::WHITE,
     );
+    ui.add_space(3.0);
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!(
@@ -752,12 +775,7 @@ fn draw_progress(
         });
     });
     if let Some(position) = commit {
-        app.post(
-            ctx,
-            "/api/seek",
-            Some(serde_json::json!({ "position": position })),
-            ApiTag::Silent,
-        );
+        app.seek_local(ctx, position);
     }
 }
 
@@ -765,105 +783,103 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     let can_control = in_call && state.current.song.is_some();
     let playing = state.status == "playing";
     let can_toggle = in_call && (state.current.song.is_some() || state.queue.total > 0);
-    ui.vertical_centered(|ui| {
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let total_w = 48.0 * 4.0 + 68.0 + 6.0 * 4.0;
-            ui.add_space(((ui.available_width() - total_w) * 0.5).max(0.0));
-            // Place the 48px buttons in 68px-tall centered cells so their icons
-            // line up vertically with the larger 68px play button.
-            let centered_icon = |ui: &mut Ui, icon: Icon, enabled: bool| -> Response {
-                ui.allocate_ui_with_layout(
-                    vec2(48.0, 68.0),
-                    Layout::centered_and_justified(egui::Direction::TopDown),
-                    |ui| widgets::icon_button(ui, icon, 48.0, enabled, false),
-                )
-                .inner
-            };
-            if centered_icon(ui, Icon::Prev, in_call).clicked() {
-                app.action(ctx, "/api/previous");
+    let play_size = 58.0f32;
+    let row_height = play_size;
+    let total_w = 48.0 * 4.0 + play_size + 6.0 * 4.0;
+    let (row_rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), row_height),
+        Sense::hover(),
+    );
+    // Nudge the transport controls a few pixels up.
+    let shifted = row_rect.translate(vec2(0.0, -7.0));
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(shifted)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row_ui.spacing_mut().item_spacing.x = 6.0;
+    row_ui.add_space(((row_ui.available_width() - total_w) * 0.5).max(0.0));
+    let centered_icon = |ui: &mut Ui, icon: Icon, enabled: bool| -> Response {
+        ui.allocate_ui_with_layout(
+            vec2(48.0, row_height),
+            Layout::centered_and_justified(egui::Direction::TopDown),
+            |ui| widgets::icon_button(ui, icon, 48.0, enabled, false),
+        )
+        .inner
+    };
+    if centered_icon(&mut row_ui, Icon::Prev, in_call).clicked() {
+        app.action(ctx, "/api/previous");
+    }
+    if centered_icon(&mut row_ui, Icon::Rewind15, can_control).clicked() {
+        app.seek_local_relative(ctx, -15.0);
+    }
+    let (rect, response) = row_ui.allocate_exact_size(
+        vec2(play_size, row_height),
+        if can_toggle {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = can_toggle && response.hovered();
+    let painter = row_ui.painter();
+    let radius = play_size * 0.5;
+    if can_toggle {
+        painter.add(
+            egui::Shadow {
+                offset: [0, 6],
+                blur: 16,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied_const(
+                    88,
+                    101,
+                    242,
+                    if hovered { 78 } else { 58 },
+                ),
             }
-            if centered_icon(ui, Icon::Rewind15, can_control).clicked() {
-                app.post(
-                    ctx,
-                    "/api/seek",
-                    Some(serde_json::json!({ "delta": -15.0 })),
-                    ApiTag::Silent,
-                );
-            }
-            let (rect, response) = ui.allocate_exact_size(
-                vec2(68.0, 68.0),
-                if can_toggle {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
-            );
-            let hovered = can_toggle && response.hovered();
-            let painter = ui.painter();
-            if can_toggle {
-                painter.add(
-                    egui::Shadow {
-                        offset: [0, 7],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_rgba_unmultiplied_const(
-                            88,
-                            101,
-                            242,
-                            if hovered { 82 } else { 62 },
-                        ),
-                    }
-                    .as_shape(rect, egui::CornerRadius::same(34)),
-                );
-                painter.circle_filled(
-                    rect.center(),
-                    34.0,
-                    if hovered {
-                        Color32::from_rgb(103, 115, 255)
-                    } else {
-                        ACCENT
-                    },
-                );
+            .as_shape(rect, egui::CornerRadius::same(radius.round() as u8)),
+        );
+        painter.circle_filled(
+            rect.center(),
+            radius,
+            if hovered {
+                Color32::from_rgb(103, 115, 255)
             } else {
-                painter.circle_filled(
-                    rect.center(),
-                    34.0,
-                    Color32::from_rgba_unmultiplied_const(88, 101, 242, 70),
-                );
-            }
-            let icon = if playing { Icon::Pause } else { Icon::Play };
-            widgets::paint_icon(
-                painter,
-                rect.shrink(19.0),
-                icon,
-                if can_toggle {
-                    Color32::WHITE
-                } else {
-                    Color32::from_white_alpha(120)
-                },
-            );
-            let response = if can_toggle {
-                response.on_hover_cursor(CursorIcon::PointingHand)
-            } else {
-                response
-            };
-            if response.clicked() {
-                app.action(ctx, "/api/toggle");
-            }
-            if centered_icon(ui, Icon::Forward15, can_control).clicked() {
-                app.post(
-                    ctx,
-                    "/api/seek",
-                    Some(serde_json::json!({ "delta": 15.0 })),
-                    ApiTag::Silent,
-                );
-            }
-            if centered_icon(ui, Icon::Next, in_call).clicked() {
-                app.action(ctx, "/api/skip");
-            }
-        });
-    });
+                ACCENT
+            },
+        );
+    } else {
+        painter.circle_filled(
+            rect.center(),
+            radius,
+            Color32::from_rgba_unmultiplied_const(88, 101, 242, 70),
+        );
+    }
+    let icon = if playing { Icon::Pause } else { Icon::Play };
+    widgets::paint_icon(
+        painter,
+        rect.shrink(16.5),
+        icon,
+        if can_toggle {
+            Color32::WHITE
+        } else {
+            Color32::from_white_alpha(120)
+        },
+    );
+    let response = if can_toggle {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if response.clicked() {
+        app.action(ctx, "/api/toggle");
+    }
+    if centered_icon(&mut row_ui, Icon::Forward15, can_control).clicked() {
+        app.seek_local_relative(ctx, 15.0);
+    }
+    if centered_icon(&mut row_ui, Icon::Next, in_call).clicked() {
+        app.action(ctx, "/api/skip");
+    }
 }
 
 fn draw_secondary_controls(
@@ -875,6 +891,7 @@ fn draw_secondary_controls(
 ) {
     let can_jump = in_call && state.queue.total > 0;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         if widgets::labeled_icon_button(ui, Icon::Top, "Top", false, can_jump).clicked() {
             app.action(ctx, "/api/top");
         }

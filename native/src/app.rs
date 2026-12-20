@@ -20,7 +20,7 @@ use crate::events::{
 };
 use crate::models::{State, initials};
 use crate::widgets::{
-    self, ACCENT_LIGHT, BG, BORDER, BORDER_STRONG, CARD_2, DANGER, Icon, TEXT, WARNING,
+    self, ACCENT_LIGHT, BORDER, BORDER_STRONG, CARD_2, DANGER, Icon, TEXT, WARNING,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +90,38 @@ pub enum IdImportTarget {
     AppendToPlaylist(String),
 }
 
+#[derive(Clone)]
+pub(crate) struct QueueDragState {
+    pub source_number: i64,
+    pub source_index: usize,
+    pub target_index: usize,
+    pub page: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlaylistSongDragState {
+    pub playlist_id: String,
+    pub source_index: usize,
+    pub target_index: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlaylistOrderDragState {
+    pub source_id: String,
+    pub source_index: usize,
+    pub target_index: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct LocalSeek {
+    pub position: f64,
+    pub anchor: Instant,
+    pub sync_due: Instant,
+    pub last_sent: Option<Instant>,
+    pub started: Instant,
+    pub song_id: Option<String>,
+}
+
 pub struct Toast {
     pub id: u64,
     pub message: String,
@@ -136,6 +168,10 @@ pub struct App {
 
     pub(crate) queue_page: usize,
     pub(crate) queue_clear_confirm_until: Option<Instant>,
+    pub(crate) queue_drag: Option<QueueDragState>,
+    pub(crate) playlist_song_drag: Option<PlaylistSongDragState>,
+    pub(crate) playlist_order_drag: Option<PlaylistOrderDragState>,
+    pub(crate) local_seek: Option<LocalSeek>,
 
     pub(crate) search_query: String,
     pub(crate) search_busy: bool,
@@ -146,13 +182,10 @@ pub struct App {
     pub(crate) ui_size: f32,
     pub(crate) page_scroll: bool,
     auto_zoom: f32,
+    last_min_resize: Option<Instant>,
 
     pub(crate) playlists: PlaylistStore,
     pub(crate) selected_playlist: Option<String>,
-    pub(crate) playlist_search_query: String,
-    pub(crate) playlist_search_results: Vec<SearchHit>,
-    pub(crate) playlist_search_busy: bool,
-    pub(crate) playlist_search_request: u64,
     pub(crate) playlist_delete_confirm_until: Option<Instant>,
     pub(crate) playlist_fetch_busy: bool,
     pub(crate) import_ids_busy: bool,
@@ -224,6 +257,10 @@ impl App {
             lyrics_sync_key: None,
             queue_page: 0,
             queue_clear_confirm_until: None,
+            queue_drag: None,
+            playlist_song_drag: None,
+            playlist_order_drag: None,
+            local_seek: None,
             search_query: String::new(),
             search_busy: false,
             search_results: Vec::new(),
@@ -233,12 +270,9 @@ impl App {
             ui_size,
             page_scroll: false,
             auto_zoom: 1.0,
+            last_min_resize: None,
             playlists,
             selected_playlist,
-            playlist_search_query: String::new(),
-            playlist_search_results: Vec::new(),
-            playlist_search_busy: false,
-            playlist_search_request: 0,
             playlist_delete_confirm_until: None,
             playlist_fetch_busy: false,
             import_ids_busy: false,
@@ -362,6 +396,17 @@ impl App {
         if state.current.song.is_none() {
             return 0.0;
         }
+        let duration = state.duration().filter(|duration| *duration > 0.0);
+        if let Some(local) = &self.local_seek {
+            let mut value = local.position;
+            if state.status == "playing" {
+                value += (Instant::now() - local.anchor).as_secs_f64().max(0.0);
+            }
+            if let Some(duration) = duration {
+                value = value.min(duration);
+            }
+            return value.max(0.0);
+        }
         let base = state.current.elapsed;
         if state.status != "playing" {
             return base;
@@ -370,9 +415,128 @@ impl App {
             .as_secs_f64()
             .max(0.0);
         let value = base + extra;
-        match state.duration().filter(|duration| *duration > 0.0) {
+        match duration {
             Some(duration) => value.min(duration),
             None => value,
+        }
+    }
+
+    fn local_elapsed_at(&self, local: &LocalSeek, now: Instant) -> f64 {
+        let Some(state) = &self.state else {
+            return local.position.max(0.0);
+        };
+        let mut value = local.position;
+        if state.status == "playing" {
+            value += now.duration_since(local.anchor).as_secs_f64().max(0.0);
+        }
+        if let Some(duration) = state.duration().filter(|duration| *duration > 0.0) {
+            value = value.min(duration);
+        }
+        value.max(0.0)
+    }
+
+    /// Seek locally for immediate UI feedback; the absolute position is sent to
+    /// the server after a short debounce and periodically re-synced if needed.
+    pub(crate) fn seek_local(&mut self, ctx: &Context, position: f64) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        let mut position = position.max(0.0);
+        if let Some(duration) = state.duration().filter(|duration| *duration > 0.0) {
+            position = position.min(duration);
+        }
+        let now = Instant::now();
+        let song_id = state
+            .current
+            .song
+            .as_ref()
+            .and_then(|current| current.song.song_id.clone());
+        let debounce = if self.local_seek.is_some() { 240 } else { 120 };
+        self.local_seek = Some(LocalSeek {
+            position,
+            anchor: now,
+            sync_due: now + Duration::from_millis(debounce),
+            last_sent: None,
+            started: now,
+            song_id,
+        });
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn seek_local_relative(&mut self, ctx: &Context, delta: f64) {
+        let current = self.elapsed();
+        self.seek_local(ctx, current + delta);
+    }
+
+    pub(crate) fn tick_local_seek(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        let Some(state) = self.state.clone() else {
+            self.local_seek = None;
+            return;
+        };
+        let Some(local) = self.local_seek.clone() else {
+            return;
+        };
+        let current_song = state
+            .current
+            .song
+            .as_ref()
+            .and_then(|current| current.song.song_id.as_deref());
+        if state.status == "idle"
+            || current_song != local.song_id.as_deref()
+            || now.duration_since(local.started) > Duration::from_secs(8)
+        {
+            self.local_seek = None;
+            return;
+        }
+        if now >= local.sync_due {
+            let position = {
+                let mut value = local.position;
+                if state.status == "playing" {
+                    value += now.duration_since(local.anchor).as_secs_f64().max(0.0);
+                }
+                if let Some(duration) = state.duration().filter(|duration| *duration > 0.0) {
+                    value = value.min(duration);
+                }
+                value.max(0.0)
+            };
+            if let Some(active) = self.local_seek.as_mut() {
+                active.last_sent = Some(now);
+                active.sync_due = now + Duration::from_secs(5);
+            }
+            self.post(
+                ctx,
+                "/api/seek",
+                Some(serde_json::json!({ "position": position })),
+                ApiTag::Silent,
+            );
+        }
+        ctx.request_repaint_after(Duration::from_millis(80));
+    }
+
+    fn reconcile_local_seek(&mut self, incoming_elapsed: f64) {
+        let now = Instant::now();
+        let Some(local) = self.local_seek.clone() else {
+            return;
+        };
+        let Some(state) = &self.state else {
+            self.local_seek = None;
+            return;
+        };
+        let current_song = state
+            .current
+            .song
+            .as_ref()
+            .and_then(|current| current.song.song_id.as_deref());
+        if current_song != local.song_id.as_deref() || state.status == "idle" {
+            self.local_seek = None;
+            return;
+        }
+        if local.last_sent.is_some() {
+            let local_now = self.local_elapsed_at(&local, now);
+            if (local_now - incoming_elapsed).abs() <= 1.0 {
+                self.local_seek = None;
+            }
         }
     }
 
@@ -457,6 +621,10 @@ impl App {
         self.tab = Tab::Player;
         self.queue_page = 0;
         self.scrub_position = None;
+        self.local_seek = None;
+        self.queue_drag = None;
+        self.playlist_song_drag = None;
+        self.playlist_order_drag = None;
         self.search_results.clear();
         self.search_busy = false;
         self.queue_add_busy = false;
@@ -521,6 +689,10 @@ impl App {
         self.state = None;
         self.state_raw = None;
         self.ws_status = WsStatus::Offline;
+        self.local_seek = None;
+        self.queue_drag = None;
+        self.playlist_song_drag = None;
+        self.playlist_order_drag = None;
         self.show_settings = false;
         self.modal = ModalState::None;
         self.login_secret.clear();
@@ -593,13 +765,7 @@ impl App {
                 self.handle_api_done(ctx, tag, result);
             }
             AppEvent::SearchDone { request_id, result } => {
-                if request_id == self.playlist_search_request {
-                    self.playlist_search_busy = false;
-                    match result {
-                        Ok(hits) => self.playlist_search_results = hits,
-                        Err(error) => self.add_toast(error, ToastLevel::Error),
-                    }
-                } else if request_id == self.search_request {
+                if request_id == self.search_request {
                     self.search_busy = false;
                     match result {
                         Ok(hits) => self.search_results = hits,
@@ -714,20 +880,10 @@ impl App {
             MprisCommand::Next => self.action(ctx, "/api/skip"),
             MprisCommand::Previous => self.action(ctx, "/api/previous"),
             MprisCommand::Seek(delta) => {
-                self.post(
-                    ctx,
-                    "/api/seek",
-                    Some(serde_json::json!({ "delta": delta })),
-                    ApiTag::Silent,
-                );
+                self.seek_local_relative(ctx, delta);
             }
             MprisCommand::SetPosition(position) => {
-                self.post(
-                    ctx,
-                    "/api/seek",
-                    Some(serde_json::json!({ "position": position.max(0.0) })),
-                    ApiTag::Silent,
-                );
+                self.seek_local(ctx, position.max(0.0));
             }
             MprisCommand::SetLoop(mode) => {
                 self.post(
@@ -929,7 +1085,9 @@ impl App {
                             self.pref_lyrics_enabled = server_enabled;
                             self.persist_active_config();
                         }
+                        let incoming_elapsed = state.current.elapsed;
                         self.state = Some(state);
+                        self.reconcile_local_seek(incoming_elapsed);
                     }
                     Err(error) => {
                         eprintln!("[native] could not decode state: {error}");
@@ -1170,20 +1328,42 @@ impl App {
     }
 
     fn apply_auto_scale(&mut self, ctx: &Context) {
+        // Use one stable scale (the explicit UI size setting). The layout is
+        // responsive to the window size, so we avoid changing the rasterisation
+        // scale on resize, which caused fractional-zoom border pixelation.
+        let desired = self.ui_size.clamp(0.75, 1.5);
         let zoom = ctx.zoom_factor();
-        let size = ctx.content_rect().size();
-        let base_width = size.x * zoom;
-        let base_height = size.y * zoom;
-        let auto = ((base_width / 1180.0)
-            .min(base_height / 820.0)
-            .clamp(1.0, 1.6))
-            * 0.9;
-        let desired = (auto * self.ui_size).clamp(0.65, 2.0);
-        if (desired - zoom).abs() > 0.025 {
+        if (desired - zoom).abs() > 0.001 {
             ctx.set_zoom_factor(desired);
             ctx.request_repaint();
         }
         self.auto_zoom = desired;
+    }
+
+    fn enforce_min_window(&mut self, ctx: &Context) {
+        let size = ctx.content_rect().size();
+        if size.x <= 1.0 || size.y <= 1.0 {
+            return;
+        }
+        let min_width = 720.0;
+        let min_height = 600.0;
+        if size.x < min_width - 1.0 || size.y < min_height - 1.0 {
+            let due = self
+                .last_min_resize
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
+            if due {
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(
+                    min_width, min_height,
+                )));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(
+                    size.x.max(min_width),
+                    size.y.max(min_height),
+                )));
+                self.last_min_resize = Some(Instant::now());
+            }
+        } else {
+            self.last_min_resize = None;
+        }
     }
 
     fn update_repaint(&self, ctx: &Context) {
@@ -1206,7 +1386,6 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         if self.login_busy
-            || self.playlist_search_busy
             || self.playlist_fetch_busy
             || self.import_ids_busy
             || self.search_busy
@@ -1224,6 +1403,7 @@ fn tag_is_play(tag: &ApiTag) -> bool {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        self.tick_local_seek(ctx);
         let now = Instant::now();
         self.toasts.retain(|toast| toast.expires_at > now);
         self.maybe_sync_lyrics();
@@ -1244,8 +1424,10 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.enforce_min_window(&ctx);
         self.apply_auto_scale(&ctx);
         self.poll_events(&ctx);
+        self.tick_local_seek(&ctx);
         let now = Instant::now();
         self.toasts.retain(|toast| toast.expires_at > now);
         if let Some(until) = self.queue_clear_confirm_until {
@@ -1278,12 +1460,9 @@ impl eframe::App for App {
         let topbar_response = egui::Panel::top("topbar")
             .exact_size(62.0)
             .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied_const(9, 11, 16, 235))
-                    .inner_margin(Margin::symmetric(18, 0)),
-            )
+            .frame(Frame::new().inner_margin(Margin::symmetric(18, 0)))
             .show(ui, |ui| {
+                widgets::paint_app_background_window(ui, ctx.content_rect());
                 self.draw_topbar(ui, &ctx);
             });
         ui.painter().hline(
@@ -1350,9 +1529,9 @@ impl eframe::App for App {
         }
 
         CentralPanel::default()
-            .frame(Frame::new().fill(BG))
+            .frame(Frame::new().fill(Color32::TRANSPARENT))
             .show(ui, |ui| {
-                widgets::paint_app_background(ui);
+                widgets::paint_app_background_window(ui, ctx.content_rect());
                 let avail = ui.available_width();
                 let max_content = match self.tab {
                     Tab::Player => 1280.0,

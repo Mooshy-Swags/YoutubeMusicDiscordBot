@@ -482,10 +482,11 @@ def _translation_target():
     return (LYRICS_TRANSLATION_TARGET or "en").strip() or "en"
 
 
-def _google_translate_text(text, source, target):
+def _google_translate_request(text, source, target):
+    """Call the Google Translate endpoint, returning (translation, detected)."""
     global _next_request_at
     if not isinstance(text, str) or not text.strip():
-        return ""
+        return "", ""
     params = urllib.parse.urlencode({
         "client": "gtx",
         "sl": source,
@@ -513,13 +514,25 @@ def _google_translate_text(text, source, target):
     try:
         if not isinstance(data, list) or not data or not isinstance(data[0], list):
             return None
-        return "".join(
+        translated = "".join(
             str(segment[0])
             for segment in data[0]
             if isinstance(segment, list) and segment and isinstance(segment[0], str)
         )
+        detected = ""
+        if len(data) > 2 and isinstance(data[2], str):
+            detected = data[2]
+        return translated, detected
     except Exception:
         return None
+
+
+def _google_translate_text(text, source, target):
+    result = _google_translate_request(text, source, target)
+    if result is None:
+        return None
+    translated, _detected = result
+    return translated
 
 
 def _translate_lines(texts, source, target):
@@ -556,6 +569,57 @@ def _translate_lines(texts, source, target):
                 if isinstance(single, str):
                     results[index] = single.strip()
     return results
+
+
+def _translate_lines_auto(texts, target):
+    """Translate lines with automatic source-language detection.
+
+    Returns ``(translations, detected_language_code)``. Google's detected
+    language is used so songs already in the target language don't produce
+    duplicate "translations" of themselves.
+    """
+    results = [""] * len(texts)
+    pending = [
+        (index, text)
+        for index, text in enumerate(texts)
+        if isinstance(text, str) and text.strip()
+    ]
+    if not pending:
+        return results, ""
+    chunks = []
+    current = []
+    current_len = 0
+    for index, text in pending:
+        if current and current_len + len(text) + 1 > 4000:
+            chunks.append(current)
+            current = []
+            current_len = 0
+        current.append((index, text))
+        current_len += len(text) + 1
+    if current:
+        chunks.append(current)
+    detected_language = ""
+    for chunk in chunks:
+        joined = "\n".join(text for _, text in chunk)
+        response = _google_translate_request(joined, "auto", target)
+        if response is not None:
+            translated, detected = response
+            if detected and not detected_language:
+                detected_language = detected
+            parts = translated.split("\n") if isinstance(translated, str) else []
+            if len(parts) == len(chunk):
+                for (index, _), part in zip(chunk, parts):
+                    results[index] = part.strip()
+                continue
+        for index, text in chunk:
+            single = _google_translate_request(text, "auto", target)
+            if single is not None:
+                translated, detected = single
+                if detected and not detected_language:
+                    detected_language = detected
+                if isinstance(translated, str):
+                    results[index] = translated.strip()
+    return results, detected_language
 
 
 def _align_provided_translations(lines, tlyric_text):
@@ -595,9 +659,12 @@ def needs_translation(result, song=None):
 def ensure_translations(result, song=None):
     """Populate result.translations for the configured target language.
 
-    Prefers a translation supplied by the lyrics source (NetEase tlyric) when
-    translating to Chinese, otherwise uses the online translator and falls
-    back to the supplied translation if the translator is unavailable.
+    Japanese, Chinese and Korean keep the existing explicit-language pipeline;
+    other languages use Google Translate's automatic language detection so
+    translations work for every language. Prefers a translation supplied by
+    the lyrics source (NetEase tlyric) when translating to Chinese, otherwise
+    uses the online translator and falls back to the supplied translation if
+    the translator is unavailable.
     """
     if result is None or result.status != "ready" or not result.lines:
         return False
@@ -617,7 +684,7 @@ def ensure_translations(result, song=None):
             )
             language = detect_text_language(metadata)
         source = _LANGUAGE_CODES.get(language or "")
-        if not source or source.split("-")[0].lower() == target.split("-")[0].lower():
+        if source and source.split("-")[0].lower() == target.split("-")[0].lower():
             result.translations = []
             result.translation_target = target
             return False
@@ -627,13 +694,22 @@ def ensure_translations(result, song=None):
         ]
         if len(provided) != len(result.lines):
             provided = []
-        if target.lower().startswith("zh") and any(provided):
-            translations = provided
+        texts = [line.text for line in result.lines]
+        if source:
+            # Keep the existing CJK pipeline (and its bundled readings).
+            if target.lower().startswith("zh") and any(provided):
+                translations = provided
+            else:
+                translations = _translate_lines(texts, source, target)
+                if not any(translations) and any(provided):
+                    translations = provided
         else:
-            translations = _translate_lines(
-                [line.text for line in result.lines], source, target
-            )
-            if not any(translations) and any(provided):
+            # Other languages: detect the source language (Google auto) and
+            # translate the lyrics to the configured target language.
+            translations, detected = _translate_lines_auto(texts, target)
+            if detected and detected.split("-")[0].lower() == target.split("-")[0].lower():
+                translations = []
+            elif not any(translations) and any(provided):
                 translations = provided
         result.translations = [str(text or "").strip() for text in translations]
         result.translation_target = target

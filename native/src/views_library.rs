@@ -6,21 +6,171 @@ use egui::{
     Ui, vec2,
 };
 
-use crate::app::{App, ModalState, Tab};
+use crate::app::{App, ModalState, QueueDragState, Tab};
 use crate::config::PlaylistSong;
 use crate::events::{ApiTag, ToastLevel};
-use crate::models::format_time;
+use crate::models::{QueueItem, format_time};
 use crate::widgets::{
     self, ACCENT, ACCENT_LIGHT, BORDER, ButtonStyle, Icon, MUTED, MUTED_2, TEXT, button,
 };
-use crate::ytdlp;
 
-#[derive(Clone, Copy)]
-struct QueueDrag {
-    number: i64,
+pub(crate) fn paint_drag_ghost(
+    ctx: &Context,
+    covers: &mut crate::covers::CoverCache,
+    tx: &std::sync::mpsc::Sender<crate::events::AppEvent>,
+    title: &str,
+    subtitle: &str,
+    cover_url: Option<&str>,
+    pointer: egui::Pos2,
+    width: f32,
+) {
+    let height = 58.0;
+    let rect = egui::Rect::from_min_size(
+        pointer + vec2(14.0, -height * 0.5),
+        vec2(width.max(220.0), height),
+    );
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        Id::new("song-drag-ghost"),
+    ));
+    painter.add(
+        egui::Shadow {
+            offset: [0, 12],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(125),
+        }
+        .as_shape(rect, egui::CornerRadius::same(14)),
+    );
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(14),
+        Color32::from_rgb(35, 44, 63),
+    );
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(14),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(124, 134, 255, 180)),
+        egui::StrokeKind::Inside,
+    );
+    let cover_size = height - 12.0;
+    let cover_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.left() + 8.0 + cover_size * 0.5,
+            rect.center().y,
+        ),
+        vec2(cover_size, cover_size),
+    );
+    covers.paint_cover(&painter, tx, ctx, cover_url, cover_rect, 10, true);
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(cover_rect.right() + 10.0, rect.top() + 4.0),
+        egui::pos2(rect.right() - 12.0, rect.bottom() - 4.0),
+    );
+    widgets::paint_two_line(
+        &painter,
+        text_rect,
+        title,
+        subtitle,
+        13.5,
+        TEXT,
+        11.5,
+        MUTED,
+    );
+    ctx.set_cursor_icon(CursorIcon::Grabbing);
 }
 
 impl App {
+    fn draw_queue_header_actions(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &Context,
+        state: &crate::models::State,
+        total: i64,
+    ) {
+        if button(ui, "Add from playlist", ButtonStyle::Ghost, true).clicked() {
+            self.modal = ModalState::AddFromPlaylist;
+        }
+        if total > 0 {
+            if button(ui, "Export IDs", ButtonStyle::Ghost, true).clicked() {
+                let ids: Vec<&str> = state
+                    .queue
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        item.song
+                            .song_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                    })
+                    .collect();
+                if ids.is_empty() {
+                    self.add_toast("The queue has no video IDs to export.", ToastLevel::Info);
+                } else {
+                    self.modal = ModalState::ExportText {
+                        title: "Export queue IDs".to_string(),
+                        text: ids.join(","),
+                    };
+                }
+            }
+            if button(ui, "Save queue", ButtonStyle::Ghost, true).clicked() {
+                let songs: Vec<PlaylistSong> = state
+                    .queue
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        let id = item
+                            .song
+                            .song_id
+                            .as_deref()
+                            .filter(|id| !id.trim().is_empty())?;
+                        Some(PlaylistSong::new(
+                            id,
+                            item.song.title_or_unknown(),
+                            item.song.artist_or_unknown(),
+                            item.song.cover_url(),
+                        ))
+                    })
+                    .collect();
+                if songs.is_empty() {
+                    self.add_toast(
+                        "The queue has no video IDs to save.",
+                        ToastLevel::Info,
+                    );
+                } else {
+                    self.modal = ModalState::SaveQueue {
+                        songs,
+                        new_name: String::new(),
+                    };
+                }
+            }
+            let confirming = self
+                .queue_clear_confirm_until
+                .map(|until| Instant::now() < until)
+                .unwrap_or(false);
+            let label = if confirming {
+                "Confirm clear?"
+            } else {
+                "Clear"
+            };
+            let style = if confirming {
+                ButtonStyle::Danger
+            } else {
+                ButtonStyle::Ghost
+            };
+            if button(ui, label, style, true).clicked() {
+                if confirming {
+                    self.queue_clear_confirm_until = None;
+                    self.queue_page = 0;
+                    self.action(ctx, "/api/queue/clear");
+                } else {
+                    self.queue_clear_confirm_until =
+                        Some(Instant::now() + Duration::from_millis(3500));
+                }
+            }
+        }
+    }
+
     pub(crate) fn draw_queue_tab(&mut self, ui: &mut Ui, ctx: &Context) {
         let Some(state) = self.state.clone() else {
             return;
@@ -35,6 +185,10 @@ impl App {
         } else {
             0.0
         };
+        const QUEUE_ROW_CONTENT: f32 = 52.0;
+        const QUEUE_ROW_STEP: f32 = 66.0;
+        let mut move_request: Option<(i64, i64)> = None;
+        let mut ghost_item: Option<QueueItem> = None;
         ui.allocate_ui_with_layout(
             vec2(width, card_height),
             Layout::top_down(Align::Min),
@@ -48,108 +202,41 @@ impl App {
                     }
                     let total = state.queue.total;
                     let in_call = state.in_call();
-                    let has_current = state.queue.current_index < state.queue.items.len()
-                        && !state.queue.items.is_empty();
 
-                    ui.horizontal_wrapped(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::hover());
-                        widgets::paint_icon(ui.painter(), rect, Icon::Queue, TEXT);
-                        ui.label(
-                            RichText::new("Queue")
-                                .size(18.0)
-                                .strong()
-                                .variation("wght", 700.0),
-                        );
-                        widgets::pill(
-                            ui,
-                            &total.to_string(),
-                            MUTED,
-                            Color32::from_rgba_unmultiplied_const(255, 255, 255, 22),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if button(ui, "Add from playlist", ButtonStyle::Ghost, true).clicked() {
-                                self.modal = ModalState::AddFromPlaylist;
-                            }
-                            if total > 0 {
-                                if button(ui, "Export IDs", ButtonStyle::Ghost, true).clicked() {
-                                    self.get(ctx, "/api/queue/export", ApiTag::ExportQueue);
-                                }
-                                if button(ui, "Save queue", ButtonStyle::Ghost, true).clicked() {
-                                    let songs: Vec<PlaylistSong> = state
-                                        .queue
-                                        .items
-                                        .iter()
-                                        .filter_map(|item| {
-                                            let id = item.song.song_id.as_deref()?;
-                                            if id.trim().is_empty() {
-                                                return None;
-                                            }
-                                            Some(PlaylistSong::new(
-                                                id,
-                                                item.song.title_or_unknown(),
-                                                item.song.artist_or_unknown(),
-                                                item.song.cover_url(),
-                                            ))
-                                        })
-                                        .collect();
-                                    if songs.is_empty() {
-                                        self.add_toast(
-                                            "The queue has no video IDs to save.",
-                                            ToastLevel::Info,
-                                        );
-                                    } else {
-                                        self.modal = ModalState::SaveQueue {
-                                            songs,
-                                            new_name: String::new(),
-                                        };
-                                    }
-                                }
-                            }
-                            if total > 0 {
-                                let confirming = self
-                                    .queue_clear_confirm_until
-                                    .map(|until| Instant::now() < until)
-                                    .unwrap_or(false);
-                                let label = if confirming {
-                                    "Confirm clear?"
-                                } else {
-                                    "Clear"
-                                };
-                                let style = if confirming {
-                                    ButtonStyle::Danger
-                                } else {
-                                    ButtonStyle::Ghost
-                                };
-                                if button(ui, label, style, true).clicked() {
-                                    if confirming {
-                                        self.queue_clear_confirm_until = None;
-                                        self.queue_page = 0;
-                                        self.action(ctx, "/api/queue/clear");
-                                    } else {
-                                        self.queue_clear_confirm_until =
-                                            Some(Instant::now() + Duration::from_millis(3500));
-                                    }
-                                }
-                            }
-                            if has_current {
-                                if button(
-                                    ui,
-                                    "Remove current",
-                                    ButtonStyle::Ghost,
-                                    in_call || state.status != "idle",
-                                )
-                                .clicked()
-                                {
-                                    self.post(
-                                        ctx,
-                                        "/api/queue/remove",
-                                        Some(serde_json::json!({})),
-                                        ApiTag::Silent,
-                                    );
-                                }
-                            }
+                    let header_width = ui.available_width();
+                    let compact_header = header_width < 680.0;
+                    let draw_title = |ui: &mut Ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::hover());
+                            widgets::paint_icon(ui.painter(), rect, Icon::Queue, TEXT);
+                            ui.label(
+                                RichText::new("Queue")
+                                    .size(18.0)
+                                    .strong()
+                                    .variation("wght", 700.0),
+                            );
+                            widgets::pill(
+                                ui,
+                                &total.to_string(),
+                                MUTED,
+                                Color32::from_rgba_unmultiplied_const(255, 255, 255, 22),
+                            );
                         });
-                    });
+                    };
+                    if compact_header {
+                        draw_title(ui);
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            self.draw_queue_header_actions(ui, ctx, &state, total);
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            draw_title(ui);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                self.draw_queue_header_actions(ui, ctx, &state, total);
+                            });
+                        });
+                    }
                     ui.add_space(4.0);
 
                     let pending = state.downloads.pending;
@@ -219,9 +306,7 @@ impl App {
                                                         latest.song.title_or_unknown()
                                                     )
                                                 })
-                                                .unwrap_or_else(|| {
-                                                    "Preparing download…".to_string()
-                                                });
+                                                .unwrap_or_else(|| "Preparing download…".to_string());
                                             if batch.failed > 0 {
                                                 sub.push_str(&format!(
                                                     " · {} failed",
@@ -274,12 +359,12 @@ impl App {
                                     .variation("wght", 700.0),
                             );
                             ui.label(
-                            RichText::new(
-                                "Find a song or paste a playlist link to start building the queue.",
-                            )
-                            .size(13.0)
-                            .color(MUTED),
-                        );
+                                RichText::new(
+                                    "Find a song or paste a playlist link to start building the queue.",
+                                )
+                                .size(13.0)
+                                .color(MUTED),
+                            );
                             ui.add_space(8.0);
                             if button(ui, "Find music", ButtonStyle::Primary, true).clicked() {
                                 self.tab = Tab::Search;
@@ -290,11 +375,9 @@ impl App {
                     }
 
                     ui.label(
-                        RichText::new(
-                            "Drag the dots or use the arrows to reorder songs in the queue.",
-                        )
-                        .size(11.5)
-                        .color(MUTED_2),
+                        RichText::new("Drag the dots to reorder songs in the queue.")
+                            .size(11.5)
+                            .color(MUTED_2),
                     );
                     ui.add_space(2.0);
                     let page_size = state.queue.page_size.max(1) as usize;
@@ -313,9 +396,6 @@ impl App {
                         .take(page_size)
                         .cloned()
                         .collect();
-                    let first_number = state.queue.songs_played + 1;
-                    let last_number = state.queue.songs_played + state.queue.items.len() as i64;
-                    let mut move_request: Option<(i64, i64)> = None;
                     let mut play_request: Option<i64> = None;
                     let mut remove_request: Option<i64> = None;
                     let mut add_to_modal: Option<PlaylistSong> = None;
@@ -325,247 +405,302 @@ impl App {
                     } else {
                         (ui.available_height() - pagination_reserve - 4.0).max(110.0)
                     };
+                    let mut drag_state = self.queue_drag.clone().filter(|drag| {
+                        drag.page == page
+                            && page_items
+                                .iter()
+                                .any(|item| item.number == drag.source_number)
+                    });
+                    let mut new_drag: Option<QueueDragState> = None;
+                    let mut finish_drag: Option<(QueueDragState, bool)> = None;
+
                     widgets::scrollable(ui, Id::new("queue-list-scroll"), list_height, |ui| {
-                        for item in &page_items {
+                        let list_top = ui.cursor().top();
+                        let pointer = ctx.pointer_interact_pos();
+                        let pointer_down = ui.input(|i| i.pointer.primary_down());
+                        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        if let Some(drag) = drag_state.as_mut() {
+                            if let Some(pointer) = pointer {
+                                let count = page_items.len();
+                                if count > 0 {
+                                    let slot =
+                                        ((pointer.y - list_top) / QUEUE_ROW_STEP).floor() as i64;
+                                    drag.target_index = slot.clamp(0, count as i64 - 1) as usize;
+                                }
+                            }
+                            if !pointer_down || escaped {
+                                finish_drag = Some((drag.clone(), escaped));
+                            }
+                        }
+                        let mut display_items = page_items.clone();
+                        let mut dragging_number: Option<i64> = None;
+                        if let Some(drag) = &drag_state {
+                            if let Some(position) = display_items
+                                .iter()
+                                .position(|item| item.number == drag.source_number)
+                            {
+                                let item = display_items.remove(position);
+                                let insert_at = drag.target_index.min(display_items.len());
+                                display_items.insert(insert_at, item);
+                                dragging_number = Some(drag.source_number);
+                            }
+                        }
+                        if finish_drag.is_none() {
+                            let active_number = dragging_number.or_else(|| {
+                                new_drag.as_ref().map(|drag| drag.source_number)
+                            });
+                            if let Some(number) = active_number {
+                                ghost_item = page_items
+                                    .iter()
+                                    .find(|item| item.number == number)
+                                    .cloned();
+                            }
+                        }
+                        for (display_index, item) in display_items.iter().enumerate() {
                             let current = item.current;
-                            let row = Frame::new()
-                                .fill(if current {
-                                    Color32::from_rgba_unmultiplied_const(88, 101, 242, 24)
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .stroke(if current {
-                                    Stroke::new(
-                                        1.0,
-                                        Color32::from_rgba_unmultiplied_const(88, 101, 242, 90),
-                                    )
-                                } else {
-                                    Stroke::new(
-                                        1.0,
-                                        Color32::from_rgba_unmultiplied_const(255, 255, 255, 6),
-                                    )
-                                })
-                                .corner_radius(14)
-                                .shadow(egui::Shadow {
-                                    offset: [0, 2],
-                                    blur: 6,
-                                    spread: 0,
-                                    color: Color32::from_black_alpha(38),
-                                })
-                                .inner_margin(Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.dnd_drag_source(
-                                            Id::new(("queue-drag", item.number)),
-                                            QueueDrag {
-                                                number: item.number,
-                                            },
-                                            |ui| {
-                                                let (drag_rect, _) = ui.allocate_exact_size(
-                                                    vec2(18.0, 40.0),
-                                                    Sense::hover(),
-                                                );
-                                                widgets::paint_icon(
-                                                    ui.painter(),
-                                                    drag_rect,
-                                                    Icon::Drag,
-                                                    MUTED_2,
-                                                );
-                                            },
+                            let is_source = dragging_number == Some(item.number);
+                            ui.scope(|ui| {
+                                if is_source {
+                                    ui.multiply_opacity(0.32);
+                                }
+                                Frame::new()
+                                    .fill(if current {
+                                        Color32::from_rgba_unmultiplied_const(88, 101, 242, 24)
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(if current {
+                                        Stroke::new(
+                                            1.0,
+                                            Color32::from_rgba_unmultiplied_const(88, 101, 242, 90),
+                                        )
+                                    } else {
+                                        Stroke::new(
+                                            1.0,
+                                            Color32::from_rgba_unmultiplied_const(255, 255, 255, 6),
+                                        )
+                                    })
+                                    .corner_radius(14)
+                                    .shadow(egui::Shadow {
+                                        offset: [0, 2],
+                                        blur: 6,
+                                        spread: 0,
+                                        color: Color32::from_black_alpha(38),
+                                    })
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let width = ui.available_width();
+                                        let (row_rect, _) = ui.allocate_exact_size(
+                                            vec2(width, QUEUE_ROW_CONTENT),
+                                            Sense::hover(),
                                         );
+                                        let mut row_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(row_rect)
+                                                .layout(Layout::left_to_right(Align::Center)),
+                                        );
+                                        row_ui.spacing_mut().item_spacing.x = 8.0;
+
+                                        let handle_rect = if is_source {
+                                            let (rect, _) = row_ui.allocate_exact_size(
+                                                vec2(18.0, QUEUE_ROW_CONTENT),
+                                                Sense::hover(),
+                                            );
+                                            rect
+                                        } else {
+                                            let (rect, response) = row_ui.allocate_exact_size(
+                                                vec2(18.0, QUEUE_ROW_CONTENT),
+                                                Sense::drag(),
+                                            );
+                                            if response.hovered() {
+                                                ctx.set_cursor_icon(CursorIcon::Grab);
+                                            }
+                                            if drag_state.is_none()
+                                                && (response.dragged() || response.drag_started())
+                                            {
+                                                let source_index = page_items
+                                                    .iter()
+                                                    .position(|candidate| {
+                                                        candidate.number == item.number
+                                                    })
+                                                    .unwrap_or(0);
+                                                new_drag = Some(QueueDragState {
+                                                    source_number: item.number,
+                                                    source_index,
+                                                    target_index: source_index,
+                                                    page,
+                                                });
+                                            }
+                                            rect
+                                        };
+                                        widgets::paint_icon(
+                                            row_ui.painter(),
+                                            egui::Rect::from_center_size(
+                                                handle_rect.center(),
+                                                vec2(18.0, 18.0),
+                                            ),
+                                            Icon::Drag,
+                                            MUTED_2,
+                                        );
+
                                         let cover_resp = self.covers.draw(
-                                            ui,
+                                            &mut row_ui,
                                             &self.tx,
                                             ctx,
                                             item.song.cover_url().as_deref(),
-                                            52.0,
+                                            QUEUE_ROW_CONTENT,
                                             12,
                                         );
-                                        let cover_click = ui.interact(
+                                        let cover_click = row_ui.interact(
                                             cover_resp.rect,
                                             Id::new(("queue-cover", item.number)),
-                                            if in_call {
+                                            if in_call && !is_source {
                                                 Sense::click()
                                             } else {
                                                 Sense::hover()
                                             },
                                         );
-                                        if cover_click.hovered() && in_call {
-                                            ui.painter().rect_filled(
+                                        if cover_click.hovered() && in_call && !is_source {
+                                            row_ui.painter().rect_filled(
                                                 cover_resp.rect,
                                                 egui::CornerRadius::same(12),
                                                 Color32::from_black_alpha(120),
                                             );
                                             widgets::paint_icon(
-                                                ui.painter(),
+                                                row_ui.painter(),
                                                 cover_resp.rect.shrink(15.0),
                                                 Icon::Play,
                                                 Color32::WHITE,
                                             );
                                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                                         }
-                                        if cover_click.clicked() && in_call {
+                                        if cover_click.clicked() && in_call && !is_source {
                                             play_request = Some(item.number);
                                         }
-                                        ui.label(
-                                            RichText::new(item.number.to_string())
-                                                .size(11.5)
-                                                .color(MUTED_2),
+                                        let (num_rect, _) = row_ui.allocate_exact_size(
+                                            vec2(18.0, QUEUE_ROW_CONTENT),
+                                            Sense::hover(),
                                         );
-                                        ui.with_layout(
+                                        row_ui.painter().text(
+                                            num_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            (state.queue.songs_played
+                                                + start as i64
+                                                + display_index as i64
+                                                + 1)
+                                            .to_string(),
+                                            egui::FontId::proportional(11.5),
+                                            MUTED_2,
+                                        );
+                                        row_ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if widgets::icon_button(
-                                                    ui,
-                                                    Icon::Trash,
-                                                    30.0,
-                                                    true,
-                                                    false,
-                                                )
-                                                .clicked()
-                                                {
-                                                    remove_request = Some(item.number);
-                                                }
-                                                if widgets::icon_button(
-                                                    ui,
-                                                    Icon::Save,
-                                                    30.0,
-                                                    item.song.song_id.is_some(),
-                                                    false,
-                                                )
-                                                .clicked()
-                                                {
-                                                    if let Some(id) = item
-                                                        .song
-                                                        .song_id
-                                                        .as_deref()
-                                                        .filter(|id| !id.is_empty())
+                                                if !is_source {
+                                                    if widgets::icon_button(
+                                                        ui,
+                                                        Icon::Trash,
+                                                        30.0,
+                                                        true,
+                                                        false,
+                                                    )
+                                                    .clicked()
                                                     {
-                                                        add_to_modal = Some(PlaylistSong::new(
-                                                            id,
-                                                            item.song.title_or_unknown(),
-                                                            item.song.artist_or_unknown(),
-                                                            item.song.cover_url(),
-                                                        ));
+                                                        remove_request = Some(item.number);
+                                                    }
+                                                    if widgets::icon_button(
+                                                        ui,
+                                                        Icon::Save,
+                                                        30.0,
+                                                        item.song.song_id.is_some(),
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        if let Some(id) = item
+                                                            .song
+                                                            .song_id
+                                                            .as_deref()
+                                                            .filter(|id| !id.is_empty())
+                                                        {
+                                                            add_to_modal = Some(PlaylistSong::new(
+                                                                id,
+                                                                item.song.title_or_unknown(),
+                                                                item.song.artist_or_unknown(),
+                                                                item.song.cover_url(),
+                                                            ));
+                                                        }
                                                     }
                                                 }
-                                                if widgets::icon_button(
-                                                    ui,
-                                                    Icon::Down,
-                                                    30.0,
-                                                    item.number < last_number,
-                                                    false,
-                                                )
-                                                .clicked()
-                                                {
-                                                    move_request =
-                                                        Some((item.number, item.number + 1));
-                                                }
-                                                if widgets::icon_button(
-                                                    ui,
-                                                    Icon::Up,
-                                                    30.0,
-                                                    item.number > first_number,
-                                                    false,
-                                                )
-                                                .clicked()
-                                                {
-                                                    move_request =
-                                                        Some((item.number, item.number - 1));
-                                                }
-                                                ui.label(
-                                                    RichText::new(format_time(
-                                                        item.song.song_duration,
-                                                    ))
-                                                    .size(11.5)
-                                                    .color(MUTED_2),
+                                                let (duration_rect, _) = ui.allocate_exact_size(
+                                                    vec2(42.0, QUEUE_ROW_CONTENT),
+                                                    Sense::hover(),
                                                 );
-                                                ui.with_layout(
-                                                    Layout::left_to_right(Align::Center),
-                                                    |ui| {
-                                                        ui.vertical(|ui| {
-                                                            ui.set_width(ui.available_width());
-                                                            ui.add(
-                                                                Label::new(
-                                                                    RichText::new(
-                                                                        item.song
-                                                                            .title_or_unknown(),
-                                                                    )
-                                                                    .size(13.5)
-                                                                    .strong()
-                                                                    .variation("wght", 600.0)
-                                                                    .color(if current {
-                                                                        Color32::from_rgb(
-                                                                            204, 210, 255,
-                                                                        )
-                                                                    } else {
-                                                                        TEXT
-                                                                    }),
-                                                                )
-                                                                .truncate(),
-                                                            );
-                                                            let mut sub = item
-                                                                .song
-                                                                .artist_or_unknown()
-                                                                .to_string();
-                                                            if let Some(requester) = item
-                                                                .requester_name
-                                                                .as_deref()
-                                                                .filter(|r| !r.is_empty())
-                                                            {
-                                                                sub.push_str(&format!(
-                                                                    " · {requester}"
-                                                                ));
-                                                            }
-                                                            ui.add(
-                                                                Label::new(
-                                                                    RichText::new(sub)
-                                                                        .size(11.5)
-                                                                        .color(MUTED),
-                                                                )
-                                                                .truncate(),
-                                                            );
-                                                        });
+                                                ui.painter().text(
+                                                    duration_rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    format_time(item.song.song_duration),
+                                                    egui::FontId::proportional(11.5),
+                                                    MUTED_2,
+                                                );
+                                                let text_width = ui.available_width();
+                                                let (text_rect, _) = ui.allocate_exact_size(
+                                                    vec2(text_width, QUEUE_ROW_CONTENT),
+                                                    Sense::hover(),
+                                                );
+                                                let mut sub = item
+                                                    .song
+                                                    .artist_or_unknown()
+                                                    .to_string();
+                                                if let Some(requester) = item
+                                                    .requester_name
+                                                    .as_deref()
+                                                    .filter(|r| !r.is_empty())
+                                                {
+                                                    sub.push_str(&format!(" · {requester}"));
+                                                }
+                                                widgets::paint_two_line(
+                                                    ui.painter(),
+                                                    text_rect,
+                                                    item.song.title_or_unknown(),
+                                                    &sub,
+                                                    13.5,
+                                                    if current {
+                                                        Color32::from_rgb(204, 210, 255)
+                                                    } else {
+                                                        TEXT
                                                     },
+                                                    11.5,
+                                                    MUTED,
                                                 );
                                             },
                                         );
-                                    });
-                                });
-                            let row_rect = row.response.rect;
-                            let row_response = row.response;
-                            if row_response.dnd_hover_payload::<QueueDrag>().is_some() {
-                                ui.painter().rect_stroke(
-                                    row_rect.shrink(1.0),
-                                    egui::CornerRadius::same(14),
-                                    Stroke::new(1.5, ACCENT_LIGHT),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if let Some(payload) = row_response.dnd_release_payload::<QueueDrag>() {
-                                if payload.number != item.number {
-                                    move_request = Some((payload.number, item.number));
-                                }
-                            }
+                                    })
+                            });
                             ui.add_space(2.0);
                         }
                     });
+                    if let Some((finished, cancelled)) = finish_drag {
+                        if !cancelled
+                            && finished.source_index != finished.target_index
+                        {
+                            let to_number = state.queue.songs_played
+                                + start as i64
+                                + finished.target_index as i64
+                                + 1;
+                            move_request = Some((finished.source_number, to_number));
+                        }
+                        self.queue_drag = None;
+                    } else if let Some(new_drag) = new_drag {
+                        self.queue_drag = Some(new_drag);
+                    } else if let Some(drag) = drag_state {
+                        self.queue_drag = Some(drag);
+                    }
                     if let Some(number) = play_request {
                         self.post(
                             ctx,
                             "/api/queue/play",
                             Some(serde_json::json!({ "number": number })),
-                            ApiTag::Silent,
-                        );
-                    }
-                    if let Some((number, to_number)) = move_request {
-                        self.post(
-                            ctx,
-                            "/api/queue/move",
-                            Some(serde_json::json!({
-                                "number": number,
-                                "to_number": to_number
-                            })),
                             ApiTag::Silent,
                         );
                     }
@@ -638,6 +773,31 @@ impl App {
                 });
             },
         );
+        if let Some(item) = ghost_item {
+            if let Some(pointer) = ctx.pointer_interact_pos() {
+                paint_drag_ghost(
+                    ctx,
+                    &mut self.covers,
+                    &self.tx,
+                    item.song.title_or_unknown(),
+                    item.song.artist_or_unknown(),
+                    item.song.cover_url().as_deref(),
+                    pointer,
+                    width.min(360.0),
+                );
+            }
+        }
+        if let Some((number, to_number)) = move_request {
+            self.post(
+                ctx,
+                "/api/queue/move",
+                Some(serde_json::json!({
+                    "number": number,
+                    "to_number": to_number
+                })),
+                ApiTag::Silent,
+            );
+        }
     }
 
     pub(crate) fn draw_search_tab(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -649,38 +809,43 @@ impl App {
         {
             if !in_call {
                 Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied_const(251, 191, 36, 18))
-                        .stroke(Stroke::new(
-                            1.0,
-                            Color32::from_rgba_unmultiplied_const(251, 191, 36, 80),
-                        ))
-                        .corner_radius(16)
-                        .inner_margin(Margin::same(14))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                                widgets::paint_icon(
-                                    ui.painter(),
-                                    rect,
-                                    Icon::Headphones,
-                                    Color32::from_rgb(251, 191, 36),
+                    .fill(Color32::from_rgba_unmultiplied_const(251, 191, 36, 18))
+                    .stroke(Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied_const(251, 191, 36, 80),
+                    ))
+                    .corner_radius(16)
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                            widgets::paint_icon(
+                                ui.painter(),
+                                rect,
+                                Icon::Headphones,
+                                Color32::from_rgb(251, 191, 36),
+                            );
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Not in a call")
+                                        .size(14.0)
+                                        .strong()
+                                        .variation("wght", 700.0),
                                 );
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new("Not in a call").size(14.0).strong().variation("wght", 700.0));
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(
-                                                "You can't queue songs while the bot isn't connected to a voice channel. Join one from Discord with /join first.",
-                                            )
-                                            .size(12.5)
-                                            .color(MUTED),
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(
+                                            "You can't queue songs while the bot isn't connected to a voice channel. Join one from Discord with /join first.",
                                         )
-                                        .wrap(),
-                                    );
-                                });
+                                        .size(12.5)
+                                        .color(MUTED),
+                                    )
+                                    .wrap(),
+                                );
                             });
                         });
+                    });
                 ui.add_space(12.0);
             }
 
@@ -758,27 +923,32 @@ impl App {
                             self.search_request = request_id;
                             self.search_busy = true;
                             self.search_results.clear();
-                            ytdlp::spawn_search(self.tx.clone(), ctx.clone(), request_id, query);
+                            crate::ytdlp::spawn_search(
+                                self.tx.clone(),
+                                ctx.clone(),
+                                request_id,
+                                query,
+                            );
                         }
                     }
                 }
                 ui.add_space(14.0);
                 ui.allocate_ui_with_layout(
-                        vec2(ui.available_width().min(560.0), 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(
-                                        "Search YouTube locally with yt-dlp to pick a result, then queue that video for the bot to download. You can also paste a song/playlist URL or comma-separated video IDs.",
-                                    )
-                                    .size(13.0)
-                                    .color(MUTED),
+                    vec2(ui.available_width().min(560.0), 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "Search YouTube locally with yt-dlp to pick a result, then queue that video for the bot to download. You can also paste a song/playlist URL or comma-separated video IDs.",
                                 )
-                                .wrap(),
-                            );
-                        },
-                    );
+                                .size(13.0)
+                                .color(MUTED),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
                 if self.search_busy {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -793,6 +963,7 @@ impl App {
                 if !self.search_results.is_empty() {
                     ui.add_space(10.0);
                     let mut queue_hit: Option<crate::events::SearchHit> = None;
+                    let mut playlist_hit: Option<crate::events::SearchHit> = None;
                     widgets::scrollable_fit(
                         ui,
                         Id::new("queue-search-results"),
@@ -812,66 +983,76 @@ impl App {
                                     .inner_margin(Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            self.covers.draw(
-                                                ui,
-                                                &self.tx,
-                                                ctx,
-                                                Some(&hit.cover),
-                                                40.0,
-                                                9,
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    if button(
-                                                        ui,
-                                                        "+ Add to queue",
-                                                        ButtonStyle::Active,
-                                                        in_call && !self.queue_add_busy,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        queue_hit = Some(hit.clone());
-                                                    }
-                                                    ui.label(
-                                                        RichText::new(format_time(hit.duration))
-                                                            .size(11.0)
-                                                            .color(MUTED_2),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::left_to_right(Align::Center),
-                                                        |ui| {
-                                                            ui.vertical(|ui| {
-                                                                ui.set_width(ui.available_width());
-                                                                ui.add(
-                                                                    Label::new(
-                                                                        RichText::new(&hit.title)
-                                                                            .size(12.5)
-                                                                            .strong()
-                                                                            .variation(
-                                                                                "wght", 600.0,
-                                                                            ),
-                                                                    )
-                                                                    .truncate(),
-                                                                );
-                                                                ui.add(
-                                                                    Label::new(
-                                                                        RichText::new(format!(
-                                                                            "{} · {}",
-                                                                            hit.artist, hit.id
-                                                                        ))
-                                                                        .size(11.0)
-                                                                        .color(MUTED),
-                                                                    )
-                                                                    .truncate(),
-                                                                );
-                                                            });
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                        });
+                                        let width = ui.available_width();
+                                        let (row_rect, _) = ui.allocate_exact_size(
+                                            vec2(width, 40.0),
+                                            Sense::hover(),
+                                        );
+                                        let mut row_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(row_rect)
+                                                .layout(Layout::left_to_right(Align::Center)),
+                                        );
+                                        row_ui.spacing_mut().item_spacing.x = 8.0;
+                                        self.covers.draw(
+                                            &mut row_ui,
+                                            &self.tx,
+                                            ctx,
+                                            Some(&hit.cover),
+                                            40.0,
+                                            9,
+                                        );
+                                        row_ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if button(
+                                                    ui,
+                                                    "+ Add to queue",
+                                                    ButtonStyle::Active,
+                                                    in_call && !self.queue_add_busy,
+                                                )
+                                                .clicked()
+                                                {
+                                                    queue_hit = Some(hit.clone());
+                                                }
+                                                if button(
+                                                    ui,
+                                                    "+ Add to playlist",
+                                                    ButtonStyle::Ghost,
+                                                    !hit.id.trim().is_empty(),
+                                                )
+                                                .clicked()
+                                                {
+                                                    playlist_hit = Some(hit.clone());
+                                                }
+                                                let (duration_rect, _) = ui.allocate_exact_size(
+                                                    vec2(40.0, 40.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().text(
+                                                    duration_rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    format_time(hit.duration),
+                                                    egui::FontId::proportional(11.0),
+                                                    MUTED_2,
+                                                );
+                                                let text_width = ui.available_width();
+                                                let (text_rect, _) = ui.allocate_exact_size(
+                                                    vec2(text_width, 40.0),
+                                                    Sense::hover(),
+                                                );
+                                                widgets::paint_two_line(
+                                                    ui.painter(),
+                                                    text_rect,
+                                                    &hit.title,
+                                                    &format!("{} · {}", hit.artist, hit.id),
+                                                    12.5,
+                                                    TEXT,
+                                                    11.0,
+                                                    MUTED,
+                                                );
+                                            },
+                                        );
                                     });
                                 ui.add_space(2.0);
                             }
@@ -887,6 +1068,18 @@ impl App {
                             })),
                             ApiTag::Play,
                         );
+                    }
+                    if let Some(hit) = playlist_hit {
+                        self.modal = ModalState::AddToPlaylist {
+                            song: PlaylistSong::new(
+                                hit.id,
+                                hit.title,
+                                hit.artist,
+                                Some(hit.cover),
+                            ),
+                            new_name: String::new(),
+                            error: None,
+                        };
                     }
                 }
             });

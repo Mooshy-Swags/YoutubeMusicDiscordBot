@@ -17,6 +17,92 @@ use crate::widgets::{
 use crate::ytdlp::{spawn_fetch_playlist, spawn_resolve_ids};
 
 impl App {
+    fn draw_playlist_picker_rows(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &Context,
+        id_salt: &str,
+        max_height: f32,
+    ) -> Option<String> {
+        let playlists = self.playlists.playlists.clone();
+        if playlists.is_empty() {
+            return None;
+        }
+        let mut chosen: Option<String> = None;
+        let list_height = (playlists.len() as f32 * 66.0).clamp(64.0, max_height);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), list_height),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ScrollArea::vertical()
+                    .id_salt(id_salt)
+                    .max_height(list_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for playlist in &playlists {
+                            let row = Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 6))
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(14)
+                                .inner_margin(Margin::symmetric(8, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let width = ui.available_width();
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        vec2(width, 44.0),
+                                        Sense::hover(),
+                                    );
+                                    let mut row_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(row_rect)
+                                            .layout(Layout::left_to_right(Align::Center)),
+                                    );
+                                    row_ui.spacing_mut().item_spacing.x = 8.0;
+                                    self.covers.draw(
+                                        &mut row_ui,
+                                        &self.tx,
+                                        ctx,
+                                        playlist.cover_url().as_deref(),
+                                        44.0,
+                                        10,
+                                    );
+                                    let text_width = row_ui.available_width();
+                                    let (text_rect, _) = row_ui.allocate_exact_size(
+                                        vec2(text_width, 44.0),
+                                        Sense::hover(),
+                                    );
+                                    widgets::paint_two_line(
+                                        row_ui.painter(),
+                                        text_rect,
+                                        &playlist.name,
+                                        &format!(
+                                            "{} song{}",
+                                            playlist.songs.len(),
+                                            if playlist.songs.len() == 1 { "" } else { "s" }
+                                        ),
+                                        13.5,
+                                        TEXT,
+                                        11.5,
+                                        MUTED,
+                                    );
+                                });
+                            if row
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                chosen = Some(playlist.id.clone());
+                            }
+                            ui.add_space(3.0);
+                        }
+                    });
+            },
+        );
+        chosen
+    }
+
+
     pub(crate) fn draw_login(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         CentralPanel::default()
@@ -678,7 +764,6 @@ impl App {
                             self.playlists.playlists.push(playlist);
                             self.playlists.save();
                             self.selected_playlist = Some(id);
-                            self.playlist_search_results.clear();
                             self.add_toast(
                                 format!("Created “{playlist_name}”"),
                                 ToastLevel::Success,
@@ -722,7 +807,6 @@ impl App {
                                 self.playlists.playlists.push(playlist);
                                 self.playlists.save();
                                 self.selected_playlist = Some(id);
-                                self.playlist_search_results.clear();
                                 self.add_toast(
                                     format!("Created “{playlist_name}” ({count} songs)"),
                                     ToastLevel::Success,
@@ -975,19 +1059,11 @@ impl App {
                         ui.add_space(8.0);
                         if !self.playlists.playlists.is_empty() {
                             ui.label(RichText::new("Existing playlists").size(12.0).color(MUTED));
-                            ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
-                                for playlist in &self.playlists.playlists {
-                                    let label = format!(
-                                        "{}  ·  {} song{}",
-                                        playlist.name,
-                                        playlist.songs.len(),
-                                        if playlist.songs.len() == 1 { "" } else { "s" }
-                                    );
-                                    if button(ui, &label, ButtonStyle::Ghost, true).clicked() {
-                                        add_to = Some(playlist.id.clone());
-                                    }
-                                }
-                            });
+                            if let Some(id) =
+                                self.draw_playlist_picker_rows(ui, ctx, "add-to-playlist-rows", 190.0)
+                            {
+                                add_to = Some(id);
+                            }
                         }
                         ui.add_space(6.0);
                         ui.label(RichText::new("New playlist").size(12.0).color(MUTED));
@@ -1089,19 +1165,11 @@ impl App {
                         ui.add_space(4.0);
                         if !self.playlists.playlists.is_empty() {
                             ui.label(RichText::new("Add to existing").size(12.0).color(MUTED));
-                            ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                                for playlist in &self.playlists.playlists {
-                                    let label = format!(
-                                        "{}  ·  {} song{}",
-                                        playlist.name,
-                                        playlist.songs.len(),
-                                        if playlist.songs.len() == 1 { "" } else { "s" }
-                                    );
-                                    if button(ui, &label, ButtonStyle::Ghost, true).clicked() {
-                                        add_to = Some(playlist.id.clone());
-                                    }
-                                }
-                            });
+                            if let Some(id) =
+                                self.draw_playlist_picker_rows(ui, ctx, "save-queue-rows", 190.0)
+                            {
+                                add_to = Some(id);
+                            }
                         }
                         ui.add_space(6.0);
                         ui.label(RichText::new("New playlist").size(12.0).color(MUTED));
