@@ -99,12 +99,28 @@ fn write_private_json(path: &PathBuf, text: &str) {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_ui_scale() -> f32 {
+    0.9
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionStore {
     #[serde(default)]
     pub connections: Vec<AppConfig>,
     #[serde(default)]
     pub active: Option<String>,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+}
+
+impl Default for ConnectionStore {
+    fn default() -> Self {
+        Self {
+            connections: Vec::new(),
+            active: None,
+            ui_scale: default_ui_scale(),
+        }
+    }
 }
 
 impl ConnectionStore {
@@ -128,6 +144,11 @@ impl ConnectionStore {
             store
         } else {
             Self::default()
+        };
+        store.ui_scale = if store.ui_scale.is_finite() {
+            store.ui_scale.clamp(0.75, 1.5)
+        } else {
+            default_ui_scale()
         };
         store.connections.retain(|config| {
             !config.server_url.trim().is_empty() && !config.token.trim().is_empty()

@@ -1,10 +1,13 @@
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Margin, Painter,
-    Pos2, Rect, Response, RichText, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
-    TextureOptions, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley, Margin,
+    Painter, Pos2, Rect, Response, RichText, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit,
+    TextStyle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
+use egui::epaint::text::VariationCoords;
+use egui::text::{LayoutJob, TextFormat};
 
 pub const BG: Color32 = Color32::from_rgb(9, 11, 16);
 pub const BG_SOFT: Color32 = Color32::from_rgb(15, 18, 25);
@@ -24,6 +27,85 @@ pub const DANGER_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(248, 113,
 pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
 pub const INPUT_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 16);
 pub const TOAST_BG: Color32 = Color32::from_rgb(22, 29, 42);
+
+pub fn weighted_galley(
+    painter: &Painter,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    weight: f32,
+) -> Arc<Galley> {
+    let format = TextFormat {
+        font_id,
+        color,
+        coords: VariationCoords::new([(b"wght", weight)]),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::single_section(text.to_string(), format);
+    job.wrap.max_width = f32::INFINITY;
+    painter.layout_job(job)
+}
+
+fn paint_vertical_fade(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Vertical ScrollArea with a top shadow when scrolled down (and bottom shadow
+/// when more content remains), so scrolling is obvious like a native sheet.
+pub fn scrollable<R>(
+    ui: &mut Ui,
+    id_salt: egui::Id,
+    max_height: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let output = egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(max_height.max(24.0))
+        .auto_shrink([false, false])
+        .show(ui, add_contents);
+    let rect = output.inner_rect;
+    let offset = output.state.offset().y;
+    let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
+    let painter = ui.painter();
+    if offset > 0.75 {
+        let height = 22.0f32.min(rect.height() * 0.3);
+        let top_rect = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+        paint_vertical_fade(
+            painter,
+            top_rect,
+            Color32::from_black_alpha(185),
+            Color32::from_black_alpha(0),
+        );
+        painter.line_segment(
+            [top_rect.left_top(), top_rect.right_top()],
+            Stroke::new(1.0, Color32::from_black_alpha(120)),
+        );
+    }
+    if max_offset - offset > 0.75 {
+        let height = 16.0f32.min(rect.height() * 0.25);
+        let bottom_rect = Rect::from_min_size(
+            pos2(rect.left(), rect.bottom() - height),
+            vec2(rect.width(), height),
+        );
+        paint_vertical_fade(
+            painter,
+            bottom_rect,
+            Color32::from_black_alpha(0),
+            Color32::from_black_alpha(145),
+        );
+    }
+    output.inner
+}
 
 pub fn setup_style(ctx: &egui::Context) {
     install_system_fonts(ctx);
@@ -301,24 +383,43 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
         }
         Icon::Rewind15 | Icon::Forward15 => {
-            let center = rect.center();
-            let radius = rect.width() * 0.35;
-            painter.circle_stroke(center, radius, stroke);
-            let label = "15";
-            painter.text(
-                center,
-                Align2::CENTER_CENTER,
-                label,
+            let center = pos2(rect.center().x, rect.center().y + rect.height() * 0.005);
+            let radius = rect.width() * 0.36;
+            let arc_stroke = Stroke::new(stroke.width, color);
+            // Open circular arrow (like the web SVG icon) instead of a full ring.
+            let (start_angle, end_angle) = if icon == Icon::Rewind15 {
+                (-2.15f32, 2.35f32)
+            } else {
+                (-0.99f32, 3.51f32)
+            };
+            let steps = 28usize;
+            let mut points = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let angle = start_angle + (end_angle - start_angle) * t;
+                points.push(pos2(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                ));
+            }
+            painter.add(Shape::line(points.clone(), arc_stroke));
+            // Arrowhead at the arc start.
+            let start = points[0];
+            let next = points[2];
+            let dir = (next - start).normalized();
+            let perp = vec2(-dir.y, dir.x);
+            let head = rect.width() * 0.12;
+            let base = start - dir * head;
+            painter.line_segment([start, base + perp * head * 0.65], arc_stroke);
+            painter.line_segment([start, base - perp * head * 0.65], arc_stroke);
+            let label_galley = weighted_galley(
+                painter,
+                "15",
                 FontId::new(rect.width() * 0.33, FontFamily::Proportional),
                 color,
+                600.0,
             );
-            if icon == Icon::Rewind15 {
-                line(painter, rect, 0.2, 0.3, 0.2, 0.15, stroke);
-                line(painter, rect, 0.2, 0.15, 0.36, 0.15, stroke);
-            } else {
-                line(painter, rect, 0.8, 0.3, 0.8, 0.15, stroke);
-                line(painter, rect, 0.8, 0.15, 0.64, 0.15, stroke);
-            }
+            painter.galley(center - label_galley.size() * 0.5, label_galley, color);
         }
         Icon::Top => {
             line(painter, rect, 0.24, 0.22, 0.76, 0.22, stroke);
@@ -562,7 +663,7 @@ pub fn logo_mark(ui: &mut Ui, size: f32) {
     ui.put(rect, image);
 }
 
-fn paint_rounded_gradient_rect(
+pub(crate) fn paint_rounded_gradient_rect(
     painter: &Painter,
     rect: Rect,
     radius: f32,
@@ -640,7 +741,11 @@ pub fn button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool) -> Re
             ButtonStyle::Ghost => TEXT,
         }
     };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let weight = match style {
+        ButtonStyle::Primary => 700.0,
+        _ => 600.0,
+    };
+    let galley = weighted_galley(ui.painter(), label, font, color, weight);
     let padding_x = 17.0;
     let height = 38.0;
     let width = (galley.size().x + padding_x * 2.0).max(38.0);
@@ -703,6 +808,15 @@ pub fn button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool) -> Re
                 Color32::from_rgb(71, 82, 196),
             )
         };
+        painter.add(
+            Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied_const(88, 101, 242, 80),
+            }
+            .as_shape(rect, CornerRadius::same(19)),
+        );
         paint_rounded_gradient_rect(painter, rect, 19.0, top, bottom);
     } else {
         painter.rect_filled(rect, CornerRadius::same(19), fill);
@@ -774,7 +888,7 @@ pub fn labeled_icon_button(
     } else {
         MUTED
     };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let galley = weighted_galley(ui.painter(), label, font, color, 600.0);
     let width = 14.0 + 18.0 + 7.0 + galley.size().x + 13.0;
     let height = 36.0;
     let (rect, response) = ui.allocate_exact_size(
@@ -839,7 +953,7 @@ pub fn nav_button(
 ) -> Response {
     let font = FontId::new(13.5, FontFamily::Proportional);
     let color = if active { TEXT } else { MUTED };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let galley = weighted_galley(ui.painter(), label, font, color, 600.0);
     let badge_extra = if badge.is_some() { 24.0 } else { 0.0 };
     let width = 16.0 + 20.0 + 7.0 + galley.size().x + 14.0 + badge_extra;
     let height = 38.0;
@@ -905,11 +1019,16 @@ pub fn bottom_nav_button(
         Vec2::splat(21.0),
     );
     paint_icon(painter, icon_rect, icon, color);
-    painter.text(
-        pos2(rect.center().x, rect.bottom() - 11.0),
-        Align2::CENTER_CENTER,
+    let label_galley = weighted_galley(
+        painter,
         label,
         FontId::new(10.5, FontFamily::Proportional),
+        color,
+        600.0,
+    );
+    painter.galley(
+        pos2(rect.center().x, rect.bottom() - 11.0) - label_galley.size() * 0.5,
+        label_galley,
         color,
     );
     if let Some(count) = badge {
@@ -1023,6 +1142,15 @@ pub fn full_width_button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: 
                 Color32::from_rgb(71, 82, 196),
             )
         };
+        painter.add(
+            Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied_const(88, 101, 242, 80),
+            }
+            .as_shape(rect, CornerRadius::same(19)),
+        );
         paint_rounded_gradient_rect(painter, rect, 19.0, top, bottom);
     } else {
         painter.rect_filled(rect, CornerRadius::same(19), fill);
@@ -1030,13 +1158,19 @@ pub fn full_width_button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: 
     if stroke != Stroke::NONE {
         painter.rect_stroke(rect, CornerRadius::same(19), stroke, StrokeKind::Inside);
     }
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
+    let weight = if style == ButtonStyle::Primary {
+        700.0
+    } else {
+        600.0
+    };
+    let galley = weighted_galley(
+        painter,
         label,
         FontId::new(13.5, FontFamily::Proportional),
         text_color,
+        weight,
     );
+    painter.galley(rect.center() - galley.size() * 0.5, galley, text_color);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
@@ -1101,7 +1235,7 @@ pub fn multiline_input(
 
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     let font = FontId::new(11.5, FontFamily::Proportional);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let galley = weighted_galley(ui.painter(), text, font, fg, 600.0);
     let size = vec2(galley.size().x + 18.0, 24.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
@@ -1114,6 +1248,7 @@ pub fn eyebrow(ui: &mut Ui, text: &str) {
         RichText::new(text.to_uppercase())
             .size(11.0)
             .strong()
+            .variation("wght", 700.0)
             .color(ACCENT_LIGHT),
     );
 }
@@ -1122,7 +1257,13 @@ pub fn section_title(ui: &mut Ui, icon: Icon, title: &str, subtitle: Option<&str
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
         paint_icon(ui.painter(), rect, icon, TEXT);
-        ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(16.0)
+                .strong()
+                .variation("wght", 700.0)
+                .color(TEXT),
+        );
         if let Some(subtitle) = subtitle {
             ui.label(RichText::new(subtitle).size(12.0).color(MUTED_2));
         }

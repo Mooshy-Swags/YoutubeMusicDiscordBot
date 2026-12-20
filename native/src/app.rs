@@ -143,6 +143,8 @@ pub struct App {
     pub(crate) search_request: u64,
     pub(crate) search_seq: u64,
     pub(crate) queue_add_busy: bool,
+    pub(crate) ui_scale: f32,
+    pub(crate) page_scroll: bool,
     auto_zoom: f32,
 
     pub(crate) playlists: PlaylistStore,
@@ -179,6 +181,7 @@ impl App {
             .map(|c| c.server_url.clone())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(default_server_url);
+        let ui_scale = connections.ui_scale.clamp(0.75, 1.5);
         let playlists = PlaylistStore::load();
         let selected_playlist = playlists
             .playlists
@@ -227,6 +230,8 @@ impl App {
             search_request: 0,
             search_seq: 0,
             queue_add_busy: false,
+            ui_scale,
+            page_scroll: false,
             auto_zoom: 1.0,
             playlists,
             selected_playlist,
@@ -1027,16 +1032,7 @@ impl App {
             .as_ref()
             .and_then(|s| s.user.as_ref())
             .and_then(|u| u.display_name.clone());
-        let connections = self.connections.connections.clone();
-        let active_url = self
-            .config
-            .as_ref()
-            .map(|config| config.server_url.clone())
-            .unwrap_or_default();
-        let mut switch_server: Option<String> = None;
-        let mut add_connection = false;
         let show_topnav = width >= 768.0;
-        let show_server_combo = width >= 1040.0;
         let tabs = [Tab::Player, Tab::Queue, Tab::Search, Tab::Playlists];
         let badge_for = |tab: Tab| {
             if tab == Tab::Queue && total > 0 {
@@ -1049,7 +1045,8 @@ impl App {
             .iter()
             .map(|tab| widgets::nav_button_width(ui, tab.label(), badge_for(*tab)))
             .sum::<f32>()
-            + 27.0;
+            + 12.0;
+        let nav_container_width = nav_total + 8.0;
 
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 9.0;
@@ -1057,22 +1054,36 @@ impl App {
             ui.label(
                 RichText::new("Discord Music Remote")
                     .size(15.0)
-                    .strong()
+                    .variation("wght", 800.0)
                     .color(TEXT),
             );
             if show_topnav {
                 let used_left = (ui.cursor().left() - ui.max_rect().left()).max(0.0);
-                let right_estimate = if show_server_combo { 310.0 } else { 110.0 };
-                let remaining = (width - used_left - right_estimate - nav_total).max(0.0);
-                ui.add_space((remaining * 0.5).max(12.0));
-                for tab in tabs {
-                    let badge = badge_for(tab);
-                    if widgets::nav_button(ui, tab.icon(), tab.label(), self.tab == tab, badge)
-                        .clicked()
-                    {
-                        self.tab = tab;
-                    }
-                }
+                let right_estimate = 110.0;
+                let remaining = (width - used_left - right_estimate - nav_container_width).max(0.0);
+                ui.add_space((remaining * 0.5).max(10.0));
+                Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 10))
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(23)
+                    .inner_margin(Margin::symmetric(4, 4))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for tab in tabs {
+                            let badge = badge_for(tab);
+                            if widgets::nav_button(
+                                ui,
+                                tab.icon(),
+                                tab.label(),
+                                self.tab == tab,
+                                badge,
+                            )
+                            .clicked()
+                            {
+                                self.tab = tab;
+                            }
+                        }
+                    });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let avatar = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click()).1;
@@ -1100,37 +1111,8 @@ impl App {
                 }
                 ui.add_space(4.0);
                 self.draw_connection_pill(ui, width >= 768.0);
-                if show_server_combo {
-                    ui.add_space(4.0);
-                    let label = display_server_label(&active_url);
-                    egui::ComboBox::from_id_salt("server-dropdown")
-                        .width(155.0)
-                        .selected_text(RichText::new(label).size(11.5).color(crate::widgets::MUTED))
-                        .show_ui(ui, |ui| {
-                            for connection in &connections {
-                                let text = display_server_label(&connection.server_url);
-                                if ui
-                                    .selectable_label(connection.server_url == active_url, text)
-                                    .clicked()
-                                {
-                                    switch_server = Some(connection.server_url.clone());
-                                }
-                            }
-                            if !connections.is_empty() {
-                                ui.separator();
-                            }
-                            if ui.selectable_label(false, "Add new connection…").clicked() {
-                                add_connection = true;
-                            }
-                        });
-                }
             });
         });
-        if let Some(server_url) = switch_server {
-            self.switch_connection(ctx, &server_url);
-        } else if add_connection {
-            self.open_add_connection();
-        }
     }
 
     fn draw_connection_pill(&self, ui: &mut Ui, show_label: bool) {
@@ -1143,10 +1125,13 @@ impl App {
         let font = egui::FontId::new(11.5, egui::FontFamily::Proportional);
         let text = if show_label { label } else { "" };
         let galley = if show_label {
-            Some(
-                ui.painter()
-                    .layout_no_wrap(text.to_string(), font.clone(), color),
-            )
+            Some(widgets::weighted_galley(
+                ui.painter(),
+                text,
+                font.clone(),
+                color,
+                600.0,
+            ))
         } else {
             None
         };
@@ -1184,9 +1169,10 @@ impl App {
         let size = ctx.content_rect().size();
         let base_width = size.x * zoom;
         let base_height = size.y * zoom;
-        let desired = (base_width / 1180.0)
+        let auto = (base_width / 1180.0)
             .min(base_height / 820.0)
             .clamp(1.0, 1.6);
+        let desired = (auto * self.ui_scale).clamp(0.65, 2.0);
         if (desired - zoom).abs() > 0.025 {
             ctx.set_zoom_factor(desired);
             ctx.request_repaint();
@@ -1356,36 +1342,58 @@ impl eframe::App for App {
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {
                 widgets::paint_app_background(ui);
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let avail = ui.available_width();
-                        let max_content = match self.tab {
-                            Tab::Player => 1280.0,
-                            Tab::Queue => 1080.0,
-                            Tab::Search => 860.0,
-                            Tab::Playlists => 1120.0,
-                        };
-                        let content_width = ((avail - 28.0).max(0.0)).min(max_content);
-                        let side = ((avail - content_width) * 0.5).max(0.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(side);
-                            ui.allocate_ui_with_layout(
-                                vec2(content_width, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.add_space(18.0);
-                                    match self.tab {
-                                        Tab::Player => self.draw_player_tab(ui, &ctx),
-                                        Tab::Queue => self.draw_queue_tab(ui, &ctx),
-                                        Tab::Search => self.draw_search_tab(ui, &ctx),
-                                        Tab::Playlists => self.draw_playlists_tab(ui, &ctx),
-                                    }
-                                    ui.add_space(26.0);
-                                },
-                            );
+                let avail = ui.available_width();
+                let max_content = match self.tab {
+                    Tab::Player => 1280.0,
+                    Tab::Queue => 1080.0,
+                    Tab::Search => 860.0,
+                    Tab::Playlists => 1120.0,
+                };
+                let content_width = ((avail - 28.0).max(0.0)).min(max_content);
+                let side = ((avail - content_width) * 0.5).max(0.0);
+                let viewport_height = ui.available_height();
+                let small_window = viewport_height < 560.0;
+                self.page_scroll = small_window;
+                if small_window {
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(side);
+                                ui.allocate_ui_with_layout(
+                                    vec2(content_width, 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.add_space(18.0);
+                                        match self.tab {
+                                            Tab::Player => self.draw_player_tab(ui, &ctx),
+                                            Tab::Queue => self.draw_queue_tab(ui, &ctx),
+                                            Tab::Search => self.draw_search_tab(ui, &ctx),
+                                            Tab::Playlists => self.draw_playlists_tab(ui, &ctx),
+                                        }
+                                        ui.add_space(26.0);
+                                    },
+                                );
+                            });
                         });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_space(side);
+                        ui.allocate_ui_with_layout(
+                            vec2(content_width, viewport_height),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.add_space(12.0);
+                                match self.tab {
+                                    Tab::Player => self.draw_player_tab(ui, &ctx),
+                                    Tab::Queue => self.draw_queue_tab(ui, &ctx),
+                                    Tab::Search => self.draw_search_tab(ui, &ctx),
+                                    Tab::Playlists => self.draw_playlists_tab(ui, &ctx),
+                                }
+                            },
+                        );
                     });
+                }
             });
 
         self.update_mpris();

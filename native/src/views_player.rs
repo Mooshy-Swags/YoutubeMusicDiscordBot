@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use egui::epaint::text::VariationCoords;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, Context, CursorIcon, FontId, Frame, Label, Layout, Margin, RichText,
-    ScrollArea, Sense, Stroke, Ui, vec2,
+    Align, Color32, Context, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
 };
 
 use crate::app::{App, ModalState, Tab};
@@ -20,10 +20,16 @@ impl App {
         };
         let elapsed = self.elapsed();
         let width = ui.available_width();
+        let fixed_height = !self.page_scroll;
         if width >= 980.0 {
             let gap = 18.0;
             let left_width = ((width - gap) * 0.54).max(380.0);
             let right_width = (width - gap - left_width).max(320.0);
+            let lyrics_height = if fixed_height {
+                (ui.available_height() - 8.0).clamp(360.0, 820.0)
+            } else {
+                560.0
+            };
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     vec2(left_width, 0.0),
@@ -37,14 +43,19 @@ impl App {
                     vec2(right_width, 0.0),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        self.draw_lyrics_card(ui, ctx, &state, elapsed, 560.0);
+                        self.draw_lyrics_card(ui, ctx, &state, elapsed, lyrics_height);
                     },
                 );
             });
         } else {
             self.draw_player_card(ui, ctx, &state, elapsed);
             ui.add_space(14.0);
-            self.draw_lyrics_card(ui, ctx, &state, elapsed, 430.0);
+            let lyrics_height = if fixed_height {
+                (ui.available_height() - 8.0).clamp(240.0, 820.0)
+            } else {
+                430.0
+            };
+            self.draw_lyrics_card(ui, ctx, &state, elapsed, lyrics_height);
         }
     }
 
@@ -69,7 +80,7 @@ impl App {
                                 Color32::from_rgb(251, 191, 36),
                             );
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("Not in a call").size(14.0).strong());
+                                ui.label(RichText::new("Not in a call").size(14.0).strong().variation("wght", 700.0));
                                 ui.add(
                                     Label::new(
                                         RichText::new(
@@ -130,7 +141,12 @@ impl App {
                     );
                     widgets::paint_icon(ui.painter(), rect.shrink(25.0), Icon::Music, ACCENT_LIGHT);
                     ui.add_space(10.0);
-                    ui.label(RichText::new("Nothing playing").size(20.0).strong());
+                    ui.label(
+                        RichText::new("Nothing playing")
+                            .size(20.0)
+                            .strong()
+                            .variation("wght", 700.0),
+                    );
                     let message = if state.queue.total > 0 {
                         "Press play or pick a song from the queue to start listening."
                     } else {
@@ -217,7 +233,12 @@ impl App {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::hover());
                     widgets::paint_icon(ui.painter(), rect, Icon::Lyrics, TEXT);
-                    ui.label(RichText::new("Lyrics").size(16.0).strong());
+                    ui.label(
+                        RichText::new("Lyrics")
+                            .size(16.0)
+                            .strong()
+                            .variation("wght", 700.0),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if lyrics.status == "ready" && has_song {
                             if widgets::labeled_icon_button(
@@ -366,128 +387,127 @@ impl App {
         } else {
             body_height
         };
-        ScrollArea::vertical()
-            .id_salt("lyrics-scroll")
-            .auto_shrink([false, false])
-            .max_height(scroll_height)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let hovered = ui.rect_contains_pointer(ui.max_rect());
-                let scrolled = ui.input(|input| input.smooth_scroll_delta.y != 0.0);
-                if hovered && scrolled {
-                    self.lyrics_auto_scroll = false;
-                    self.lyrics_resume_at = Some(now + Duration::from_millis(3500));
-                    self.lyrics_last_active = -2;
-                }
-                for (index, line) in lines.iter().enumerate() {
-                    let active = index as i64 == active_index;
-                    let past = (index as i64) < active_index;
-                    let secondary = if translation_mode {
-                        line.translation
-                            .as_deref()
-                            .filter(|text| !text.trim().is_empty())
-                            .or_else(|| {
-                                line.romaji
-                                    .as_deref()
-                                    .filter(|text| !text.trim().is_empty())
-                            })
-                    } else {
-                        line.romaji
-                            .as_deref()
-                            .filter(|text| !text.trim().is_empty())
-                    };
-                    let line_color = if active {
-                        Color32::WHITE
-                    } else if past {
-                        MUTED_2.gamma_multiply(0.72)
-                    } else {
-                        MUTED_2
-                    };
-                    let row = Frame::new()
-                        .fill(if active {
-                            Color32::from_rgba_unmultiplied_const(88, 101, 242, 22)
-                        } else {
-                            Color32::TRANSPARENT
+        widgets::scrollable(ui, Id::new("lyrics-scroll"), scroll_height, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let hovered = ui.rect_contains_pointer(ui.max_rect());
+            let scrolled = ui.input(|input| input.smooth_scroll_delta.y != 0.0);
+            if hovered && scrolled {
+                self.lyrics_auto_scroll = false;
+                self.lyrics_resume_at = Some(now + Duration::from_millis(3500));
+                self.lyrics_last_active = -2;
+            }
+            for (index, line) in lines.iter().enumerate() {
+                let active = index as i64 == active_index;
+                let past = (index as i64) < active_index;
+                let secondary = if translation_mode {
+                    line.translation
+                        .as_deref()
+                        .filter(|text| !text.trim().is_empty())
+                        .or_else(|| {
+                            line.romaji
+                                .as_deref()
+                                .filter(|text| !text.trim().is_empty())
                         })
-                        .corner_radius(12)
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical(|ui| {
-                                if let Some(secondary) = secondary {
-                                    let secondary_color = if active {
-                                        Color32::from_rgb(205, 211, 255)
-                                    } else {
-                                        line_color.gamma_multiply(0.78)
-                                    };
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(secondary)
-                                                .size(12.0)
-                                                .color(secondary_color),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                                let size = if active { 16.5 } else { 15.0 };
-                                if active && !line.words.is_empty() {
-                                    let mut job = LayoutJob::default();
-                                    for word in &line.words {
-                                        let color = if position >= word.end {
-                                            Color32::WHITE
-                                        } else if position >= word.start {
-                                            ACCENT_LIGHT
-                                        } else {
-                                            Color32::from_white_alpha(125)
-                                        };
-                                        job.append(
-                                            &word.text,
-                                            0.0,
-                                            TextFormat {
-                                                font_id: FontId::proportional(size),
-                                                color,
-                                                ..Default::default()
-                                            },
-                                        );
-                                    }
-                                    ui.add(Label::new(job).wrap());
+                } else {
+                    line.romaji
+                        .as_deref()
+                        .filter(|text| !text.trim().is_empty())
+                };
+                let line_color = if active {
+                    Color32::WHITE
+                } else if past {
+                    MUTED_2.gamma_multiply(0.72)
+                } else {
+                    MUTED_2
+                };
+                let row = Frame::new()
+                    .fill(if active {
+                        Color32::from_rgba_unmultiplied_const(88, 101, 242, 22)
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical(|ui| {
+                            if let Some(secondary) = secondary {
+                                let secondary_color = if active {
+                                    Color32::from_rgb(205, 211, 255)
                                 } else {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&line.text)
-                                                .size(size)
-                                                .color(line_color)
-                                                .strong(),
-                                        )
-                                        .wrap(),
+                                    line_color.gamma_multiply(0.78)
+                                };
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(secondary)
+                                            .size(12.0)
+                                            .variation("wght", 500.0)
+                                            .color(secondary_color),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            let size = if active { 16.5 } else { 15.0 };
+                            if active && !line.words.is_empty() {
+                                let mut job = LayoutJob::default();
+                                for word in &line.words {
+                                    let color = if position >= word.end {
+                                        Color32::WHITE
+                                    } else if position >= word.start {
+                                        ACCENT_LIGHT
+                                    } else {
+                                        Color32::from_white_alpha(125)
+                                    };
+                                    job.append(
+                                        &word.text,
+                                        0.0,
+                                        TextFormat {
+                                            font_id: FontId::proportional(size),
+                                            color,
+                                            coords: VariationCoords::new([(b"wght", 600.0)]),
+                                            ..Default::default()
+                                        },
                                     );
                                 }
-                            });
+                                ui.add(Label::new(job).wrap());
+                            } else {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&line.text)
+                                            .size(size)
+                                            .color(line_color)
+                                            .strong()
+                                            .variation("wght", 600.0),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         });
-                    let row_rect = row.response.rect;
-                    let row_response = row.response.interact(Sense::click());
-                    if row_response.hovered() && can_seek {
-                        ui.painter().rect_filled(
-                            row_rect,
-                            egui::CornerRadius::same(12),
-                            Color32::from_white_alpha(10),
-                        );
-                        ui.painter().rect_stroke(
-                            row_rect.shrink(0.5),
-                            egui::CornerRadius::same(12),
-                            Stroke::new(1.0, Color32::from_white_alpha(36)),
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if can_seek && row_response.clicked() {
-                        seek_to = Some((line.time - offset).max(0.0));
-                    }
-                    if scroll_target == Some(index) {
-                        ui.scroll_to_rect(row_rect, Some(Align::Center));
-                    }
+                    });
+                let row_rect = row.response.rect;
+                let row_response = row.response.interact(Sense::click());
+                if row_response.hovered() && can_seek {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::same(12),
+                        Color32::from_white_alpha(10),
+                    );
+                    ui.painter().rect_stroke(
+                        row_rect.shrink(0.5),
+                        egui::CornerRadius::same(12),
+                        Stroke::new(1.0, Color32::from_white_alpha(36)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-            });
+                if can_seek && row_response.clicked() {
+                    seek_to = Some((line.time - offset).max(0.0));
+                }
+                if scroll_target == Some(index) {
+                    ui.scroll_to_rect(row_rect, Some(Align::Center));
+                }
+            }
+        });
 
         if let Some(target) = seek_to {
             self.post(
@@ -515,7 +535,13 @@ fn lyrics_status_message(ui: &mut Ui, message: &str, big: Option<bool>) {
     ui.vertical_centered(|ui| {
         ui.add_space(70.0);
         if big == Some(true) {
-            ui.label(RichText::new(message).size(20.0).strong().color(TEXT));
+            ui.label(
+                RichText::new(message)
+                    .size(20.0)
+                    .strong()
+                    .variation("wght", 700.0)
+                    .color(TEXT),
+            );
         } else {
             ui.label(RichText::new(message).size(13.5).color(MUTED));
         }
@@ -540,6 +566,7 @@ fn draw_song_meta(
             RichText::new(song.title_or_unknown())
                 .size(23.0)
                 .strong()
+                .variation("wght", 700.0)
                 .color(TEXT),
         )
         .wrap(),
@@ -701,12 +728,13 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     let can_toggle = in_call && (state.current.song.is_some() || state.queue.total > 0);
     ui.vertical_centered(|ui| {
         ui.horizontal(|ui| {
-            let total_w = 46.0 * 4.0 + 68.0 + 8.0 * 4.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let total_w = 48.0 * 4.0 + 68.0 + 6.0 * 4.0;
             ui.add_space(((ui.available_width() - total_w) * 0.5).max(0.0));
-            if widgets::icon_button(ui, Icon::Prev, 46.0, in_call, false).clicked() {
+            if widgets::icon_button(ui, Icon::Prev, 48.0, in_call, false).clicked() {
                 app.action(ctx, "/api/previous");
             }
-            if widgets::icon_button(ui, Icon::Rewind15, 46.0, can_control, false).clicked() {
+            if widgets::icon_button(ui, Icon::Rewind15, 48.0, can_control, false).clicked() {
                 app.post(
                     ctx,
                     "/api/seek",
@@ -715,7 +743,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
                 );
             }
             let (rect, response) = ui.allocate_exact_size(
-                vec2(66.0, 66.0),
+                vec2(68.0, 68.0),
                 if can_toggle {
                     Sense::click()
                 } else {
@@ -723,15 +751,41 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
                 },
             );
             let hovered = can_toggle && response.hovered();
-            let fill = if !can_toggle {
-                Color32::from_rgba_unmultiplied_const(88, 101, 242, 70)
-            } else if hovered {
-                Color32::from_rgb(107, 119, 255)
-            } else {
-                ACCENT
-            };
             let painter = ui.painter();
-            painter.circle_filled(rect.center(), 33.0, fill);
+            if can_toggle {
+                painter.add(
+                    egui::Shadow {
+                        offset: [0, 10],
+                        blur: 28,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied_const(
+                            88,
+                            101,
+                            242,
+                            if hovered { 120 } else { 92 },
+                        ),
+                    }
+                    .as_shape(rect, egui::CornerRadius::same(34)),
+                );
+                let (top, bottom) = if hovered {
+                    (
+                        Color32::from_rgb(112, 124, 255),
+                        Color32::from_rgb(80, 92, 224),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(103, 115, 247),
+                        Color32::from_rgb(71, 82, 196),
+                    )
+                };
+                widgets::paint_rounded_gradient_rect(painter, rect, 34.0, top, bottom);
+            } else {
+                painter.circle_filled(
+                    rect.center(),
+                    34.0,
+                    Color32::from_rgba_unmultiplied_const(88, 101, 242, 70),
+                );
+            }
             let icon = if playing { Icon::Pause } else { Icon::Play };
             widgets::paint_icon(
                 painter,
@@ -751,7 +805,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
             if response.clicked() {
                 app.action(ctx, "/api/toggle");
             }
-            if widgets::icon_button(ui, Icon::Forward15, 46.0, can_control, false).clicked() {
+            if widgets::icon_button(ui, Icon::Forward15, 48.0, can_control, false).clicked() {
                 app.post(
                     ctx,
                     "/api/seek",
@@ -759,7 +813,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
                     ApiTag::Silent,
                 );
             }
-            if widgets::icon_button(ui, Icon::Next, 46.0, in_call, false).clicked() {
+            if widgets::icon_button(ui, Icon::Next, 48.0, in_call, false).clicked() {
                 app.action(ctx, "/api/skip");
             }
         });

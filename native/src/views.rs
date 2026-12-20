@@ -44,7 +44,7 @@ impl App {
                                             ui.label(
                                                 RichText::new("Discord Music Remote")
                                                     .size(20.0)
-                                                    .strong(),
+                                                    .strong().variation("wght", 700.0),
                                             );
                                             ui.label(
                                                 RichText::new(
@@ -285,7 +285,8 @@ impl App {
                                 "Choose a result"
                             })
                             .size(20.0)
-                            .strong(),
+                            .strong()
+                            .variation("wght", 700.0),
                         );
                         ui.label(
                             RichText::new(format!("“{}”", prompt.query))
@@ -345,7 +346,8 @@ impl App {
                                                     &option.song_name
                                                 })
                                                 .size(13.5)
-                                                .strong(),
+                                                .strong()
+                                                .variation("wght", 700.0),
                                             )
                                             .wrap(),
                                         );
@@ -423,7 +425,12 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(430.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Settings").size(19.0).strong());
+                    ui.label(
+                        RichText::new("Settings")
+                            .size(19.0)
+                            .strong()
+                            .variation("wght", 700.0),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if widgets::icon_button(ui, Icon::Close, 34.0, true, false).clicked() {
                             close = true;
@@ -498,6 +505,34 @@ impl App {
                             add_connection = true;
                         }
                     });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(110.0, 20.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.label(RichText::new("UI size").size(12.0).color(MUTED));
+                        },
+                    );
+                    let mut scale = self.ui_scale;
+                    let response = ui.add(
+                        egui::Slider::new(&mut scale, 0.75..=1.5)
+                            .fixed_decimals(2)
+                            .show_value(true),
+                    );
+                    ui.label(RichText::new("×").size(12.0).color(MUTED));
+                    if response.changed() {
+                        self.ui_scale = scale.clamp(0.75, 1.5);
+                        self.connections.ui_scale = self.ui_scale;
+                        self.connections.save();
+                        ctx.request_repaint();
+                    }
+                });
+                ui.label(
+                    RichText::new("Default is 0.90×; scales automatically with the window size.")
+                        .size(11.0)
+                        .color(MUTED_2),
+                );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if button(ui, "Close", ButtonStyle::Ghost, true).clicked() {
@@ -544,7 +579,12 @@ impl App {
                     .show(ctx, |ui| {
                         ui.set_width(440.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("New playlist").size(19.0).strong());
+                            ui.label(
+                                RichText::new("New playlist")
+                                    .size(19.0)
+                                    .strong()
+                                    .variation("wght", 700.0),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
                                     close = true;
@@ -714,7 +754,12 @@ impl App {
                     .show(ctx, |ui| {
                         ui.set_width(440.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Add from playlist").size(19.0).strong());
+                            ui.label(
+                                RichText::new("Add from playlist")
+                                    .size(19.0)
+                                    .strong()
+                                    .variation("wght", 700.0),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
                                     close = true;
@@ -769,7 +814,8 @@ impl App {
                                                                 ui.label(
                                                                     RichText::new(&playlist.name)
                                                                         .size(13.5)
-                                                                        .strong(),
+                                                                        .strong()
+                                                                        .variation("wght", 700.0),
                                                                 );
                                                                 ui.label(
                                                                     RichText::new(format!(
@@ -859,7 +905,12 @@ impl App {
                     .show(ctx, |ui| {
                         ui.set_width(440.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Add to playlist").size(19.0).strong());
+                            ui.label(
+                                RichText::new("Add to playlist")
+                                    .size(19.0)
+                                    .strong()
+                                    .variation("wght", 700.0),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
                                     close = true;
@@ -879,7 +930,10 @@ impl App {
                             ui.vertical(|ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(song.display_title()).size(13.5).strong(),
+                                        RichText::new(song.display_title())
+                                            .size(13.5)
+                                            .strong()
+                                            .variation("wght", 700.0),
                                     )
                                     .wrap(),
                                 );
@@ -987,7 +1041,8 @@ impl App {
                             ui.label(
                                 RichText::new(format!("Save queue ({} songs)", songs.len()))
                                     .size(19.0)
-                                    .strong(),
+                                    .strong()
+                                    .variation("wght", 700.0),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
@@ -1089,7 +1144,12 @@ impl App {
                     .show(ctx, |ui| {
                         ui.set_width(520.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(title.clone()).size(19.0).strong());
+                            ui.label(
+                                RichText::new(title.clone())
+                                    .size(19.0)
+                                    .strong()
+                                    .variation("wght", 700.0),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
                                     close = true;
@@ -1157,7 +1217,7 @@ impl App {
                                     "Import playlist IDs"
                                 })
                                 .size(19.0)
-                                .strong(),
+                                .strong().variation("wght", 700.0),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
@@ -1269,7 +1329,7 @@ impl App {
                     .show(ctx, |ui| {
                         ui.set_width(500.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Import YouTube playlist").size(19.0).strong());
+                            ui.label(RichText::new("Import YouTube playlist").size(19.0).strong().variation("wght", 700.0));
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 if widgets::icon_close(ui) {
                                     close = true;

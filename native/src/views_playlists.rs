@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{
-    Align, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, RichText, ScrollArea,
+    Align, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, RichText,
     Sense, Stroke, Ui, vec2,
 };
 
@@ -58,13 +58,18 @@ impl App {
                 .map(|playlist| playlist.id.clone());
         }
         let width = ui.available_width();
+        let column_height = if self.page_scroll {
+            0.0
+        } else {
+            ui.available_height()
+        };
         if width >= 820.0 {
             let sidebar_width = 286.0;
             let gap = 16.0;
             let detail_width = (width - sidebar_width - gap).max(320.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
-                    vec2(sidebar_width, 0.0),
+                    vec2(sidebar_width, column_height),
                     Layout::top_down(Align::Min),
                     |ui| {
                         self.draw_playlist_sidebar(ui, ctx);
@@ -72,7 +77,7 @@ impl App {
                 );
                 ui.add_space(gap);
                 ui.allocate_ui_with_layout(
-                    vec2(detail_width, 0.0),
+                    vec2(detail_width, column_height),
                     Layout::top_down(Align::Min),
                     |ui| {
                         self.draw_playlist_detail(ui, ctx);
@@ -93,7 +98,12 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::hover());
                 widgets::paint_icon(ui.painter(), rect, Icon::Playlist, TEXT);
-                ui.label(RichText::new("Playlists").size(18.0).strong());
+                ui.label(
+                    RichText::new("Playlists")
+                        .size(18.0)
+                        .strong()
+                        .variation("wght", 700.0),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(self.playlists.playlists.len().to_string())
@@ -113,23 +123,6 @@ impl App {
                 self.playlist_delete_confirm_until = None;
             }
             ui.add_space(2.0);
-            if widgets::full_width_button(ui, "Import IDs", ButtonStyle::Ghost, true).clicked() {
-                self.modal = ModalState::ImportIds {
-                    target: IdImportTarget::NewPlaylist,
-                    ids_text: String::new(),
-                    name: String::new(),
-                    error: None,
-                };
-            }
-            ui.add_space(2.0);
-            if widgets::full_width_button(ui, "Import YouTube", ButtonStyle::Ghost, true).clicked()
-            {
-                self.modal = ModalState::ImportYoutube {
-                    url: String::new(),
-                    name: String::new(),
-                    error: None,
-                };
-            }
             if self.playlist_fetch_busy || self.import_ids_busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -161,90 +154,76 @@ impl App {
             }
             let mut select_id: Option<String> = None;
             let playlists: Vec<Playlist> = self.playlists.playlists.clone();
-            let list_height = (playlists.len() as f32 * 68.0).clamp(68.0, 560.0);
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), list_height),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ScrollArea::vertical()
-                        .id_salt("playlist-sidebar-scroll")
-                        .max_height(list_height)
-                        .auto_shrink([false, false])
+            let max_list = if self.page_scroll {
+                560.0
+            } else {
+                (ui.available_height() - 6.0).clamp(68.0, 560.0)
+            };
+            let list_height = (playlists.len() as f32 * 68.0).clamp(68.0, max_list);
+            widgets::scrollable(ui, Id::new("playlist-sidebar-scroll"), list_height, |ui| {
+                for playlist in &playlists {
+                    let selected = self.selected_playlist.as_deref() == Some(playlist.id.as_str());
+                    let frame = Frame::new()
+                        .fill(if selected {
+                            Color32::from_rgba_unmultiplied_const(88, 101, 242, 26)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(if selected {
+                            Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied_const(88, 101, 242, 110),
+                            )
+                        } else {
+                            Stroke::new(1.0, BORDER)
+                        })
+                        .corner_radius(14)
+                        .inner_margin(Margin::symmetric(8, 7))
                         .show(ui, |ui| {
-                            for playlist in &playlists {
-                                let selected =
-                                    self.selected_playlist.as_deref() == Some(playlist.id.as_str());
-                                let frame = Frame::new()
-                                    .fill(if selected {
-                                        Color32::from_rgba_unmultiplied_const(88, 101, 242, 26)
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .stroke(if selected {
-                                        Stroke::new(
-                                            1.0,
-                                            Color32::from_rgba_unmultiplied_const(
-                                                88, 101, 242, 110,
-                                            ),
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                self.covers.draw(
+                                    ui,
+                                    &self.tx,
+                                    ctx,
+                                    playlist.cover_url().as_deref(),
+                                    48.0,
+                                    10,
+                                );
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&playlist.name)
+                                                .size(13.5)
+                                                .strong()
+                                                .variation("wght", 700.0)
+                                                .color(if selected { TEXT } else { TEXT }),
                                         )
-                                    } else {
-                                        Stroke::new(1.0, BORDER)
-                                    })
-                                    .corner_radius(14)
-                                    .inner_margin(Margin::symmetric(8, 7))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            self.covers.draw(
-                                                ui,
-                                                &self.tx,
-                                                ctx,
-                                                playlist.cover_url().as_deref(),
-                                                48.0,
-                                                10,
-                                            );
-                                            ui.vertical(|ui| {
-                                                ui.add(
-                                                    Label::new(
-                                                        RichText::new(&playlist.name)
-                                                            .size(13.5)
-                                                            .strong()
-                                                            .color(if selected {
-                                                                TEXT
-                                                            } else {
-                                                                TEXT
-                                                            }),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} song{}",
-                                                        playlist.songs.len(),
-                                                        if playlist.songs.len() == 1 {
-                                                            ""
-                                                        } else {
-                                                            "s"
-                                                        }
-                                                    ))
-                                                    .size(11.5)
-                                                    .color(MUTED),
-                                                );
-                                            });
-                                        });
-                                    });
-                                let response = frame.response.interact(Sense::click());
-                                if response.hovered() {
-                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if response.clicked() {
-                                    select_id = Some(playlist.id.clone());
-                                }
-                                ui.add_space(3.0);
-                            }
+                                        .truncate(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} song{}",
+                                            playlist.songs.len(),
+                                            if playlist.songs.len() == 1 { "" } else { "s" }
+                                        ))
+                                        .size(11.5)
+                                        .color(MUTED),
+                                    );
+                                });
+                            });
                         });
-                },
-            );
+                    let response = frame.response.interact(Sense::click());
+                    if response.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if response.clicked() {
+                        select_id = Some(playlist.id.clone());
+                    }
+                    ui.add_space(3.0);
+                }
+            });
             if let Some(id) = select_id {
                 self.selected_playlist = Some(id);
                 self.playlist_search_results.clear();
@@ -259,7 +238,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     ui.add_space(24.0);
-                    ui.label(RichText::new("Choose or create a playlist").size(17.0).strong());
+                    ui.label(RichText::new("Choose or create a playlist").size(17.0).strong().variation("wght", 700.0));
                     ui.label(
                         RichText::new(
                             "Playlists are stored locally with each song's ID, title, artist and cover art.",
@@ -402,11 +381,7 @@ impl App {
                             } else {
                                 "Delete"
                             },
-                            if confirming {
-                                ButtonStyle::Danger
-                            } else {
-                                ButtonStyle::Ghost
-                            },
+                            ButtonStyle::Danger,
                             true,
                         )
                         .clicked()
@@ -421,58 +396,62 @@ impl App {
                     });
                 });
             });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if let Some(state) = &state {
-                    if !state.queue.items.is_empty() {
-                        if button(ui, "Import queue into playlist", ButtonStyle::Ghost, true)
-                            .clicked()
-                        {
-                            let mut added = 0usize;
-                            for item in &state.queue.items {
-                                let Some(id) =
-                                    item.song.song_id.as_deref().filter(|id| !id.is_empty())
-                                else {
-                                    continue;
-                                };
-                                playlist.songs.push(PlaylistSong::new(
-                                    id,
-                                    item.song.title_or_unknown(),
-                                    item.song.artist_or_unknown(),
-                                    item.song.cover_url(),
-                                ));
-                                added += 1;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(122.0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(state) = &state {
+                        if !state.queue.items.is_empty() {
+                            if button(ui, "Import queue into playlist", ButtonStyle::Ghost, true)
+                                .clicked()
+                            {
+                                let mut added = 0usize;
+                                for item in &state.queue.items {
+                                    let Some(id) =
+                                        item.song.song_id.as_deref().filter(|id| !id.is_empty())
+                                    else {
+                                        continue;
+                                    };
+                                    playlist.songs.push(PlaylistSong::new(
+                                        id,
+                                        item.song.title_or_unknown(),
+                                        item.song.artist_or_unknown(),
+                                        item.song.cover_url(),
+                                    ));
+                                    added += 1;
+                                }
+                                if added > 0 {
+                                    changed = true;
+                                    self.add_toast(
+                                        format!("Added {added} song(s) from the queue"),
+                                        ToastLevel::Success,
+                                    );
+                                } else {
+                                    self.add_toast(
+                                        "The queue has no video IDs to import.",
+                                        ToastLevel::Info,
+                                    );
+                                }
                             }
-                            if added > 0 {
-                                changed = true;
-                                self.add_toast(
-                                    format!("Added {added} song(s) from the queue"),
-                                    ToastLevel::Success,
-                                );
-                            } else {
-                                self.add_toast(
-                                    "The queue has no video IDs to import.",
-                                    ToastLevel::Info,
-                                );
+                        }
+                        if let Some(song) = state.current_song() {
+                            let can_save = song.song_id.as_deref().is_some_and(|id| !id.is_empty());
+                            if button(ui, "Add now playing", ButtonStyle::Ghost, can_save).clicked()
+                            {
+                                if let Some(id) = song.song_id.as_deref() {
+                                    playlist.songs.push(PlaylistSong::new(
+                                        id,
+                                        song.title_or_unknown(),
+                                        song.artist_or_unknown(),
+                                        song.cover_url(),
+                                    ));
+                                    changed = true;
+                                    self.add_toast("Added now playing", ToastLevel::Success);
+                                }
                             }
                         }
                     }
-                    if let Some(song) = state.current_song() {
-                        let can_save = song.song_id.as_deref().is_some_and(|id| !id.is_empty());
-                        if button(ui, "Add now playing", ButtonStyle::Ghost, can_save).clicked() {
-                            if let Some(id) = song.song_id.as_deref() {
-                                playlist.songs.push(PlaylistSong::new(
-                                    id,
-                                    song.title_or_unknown(),
-                                    song.artist_or_unknown(),
-                                    song.cover_url(),
-                                ));
-                                changed = true;
-                                self.add_toast("Added now playing", ToastLevel::Success);
-                            }
-                        }
-                    }
-                }
+                });
             });
             ui.add_space(6.0);
             widgets::hline(ui);
@@ -485,7 +464,8 @@ impl App {
                 ui.label(
                     RichText::new(format!("Songs ({})", playlist.songs.len()))
                         .size(14.0)
-                        .strong(),
+                        .strong()
+                        .variation("wght", 700.0),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
@@ -508,155 +488,168 @@ impl App {
                 );
                 ui.add_space(6.0);
             } else {
-                let songs_height = (playlist.songs.len() as f32 * 60.0).clamp(60.0, 330.0);
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), songs_height),
-                    Layout::top_down(Align::Min),
+                let fixed_height = !self.page_scroll;
+                let search_results_h = if self.playlist_search_results.is_empty() {
+                    0.0
+                } else if fixed_height {
+                    (self.playlist_search_results.len() as f32 * 58.0).clamp(70.0, 220.0)
+                } else {
+                    (self.playlist_search_results.len() as f32 * 58.0).clamp(58.0, 300.0)
+                };
+                let desired_songs_height = playlist.songs.len() as f32 * 60.0;
+                let songs_height = if fixed_height {
+                    let max_songs = (ui.available_height() - 104.0 - search_results_h - 12.0)
+                        .clamp(110.0, 520.0);
+                    desired_songs_height.clamp(60.0, max_songs)
+                } else {
+                    desired_songs_height.clamp(60.0, 330.0)
+                };
+                widgets::scrollable(
+                    ui,
+                    Id::new(("playlist-songs", playlist.id.clone())),
+                    songs_height,
                     |ui| {
-                        ScrollArea::vertical()
-                            .id_salt(("playlist-songs", &playlist.id))
-                            .max_height(songs_height)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let len = playlist.songs.len();
-                                for (index, song) in playlist.songs.iter().enumerate() {
-                                    let row = Frame::new()
-                                        .fill(Color32::from_rgba_unmultiplied_const(
-                                            255, 255, 255, 5,
-                                        ))
-                                        .stroke(Stroke::new(1.0, BORDER))
-                                        .corner_radius(12)
-                                        .inner_margin(Margin::symmetric(8, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                ui.dnd_drag_source(
-                                                    Id::new((
-                                                        "playlist-drag",
-                                                        playlist.id.as_str(),
-                                                        index,
-                                                    )),
-                                                    PlaylistDrag { index },
-                                                    |ui| {
-                                                        let (rect, _) = ui.allocate_exact_size(
-                                                            vec2(18.0, 38.0),
-                                                            Sense::hover(),
-                                                        );
-                                                        widgets::paint_icon(
-                                                            ui.painter(),
-                                                            rect,
-                                                            Icon::Drag,
-                                                            MUTED_2,
-                                                        );
-                                                    },
+                        let len = playlist.songs.len();
+                        for (index, song) in playlist.songs.iter().enumerate() {
+                            let row = Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 5))
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(12)
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.dnd_drag_source(
+                                            Id::new(("playlist-drag", playlist.id.as_str(), index)),
+                                            PlaylistDrag { index },
+                                            |ui| {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    vec2(18.0, 38.0),
+                                                    Sense::hover(),
                                                 );
-                                                self.covers.draw(
-                                                    ui,
-                                                    &self.tx,
-                                                    ctx,
-                                                    song.cover_url().as_deref(),
-                                                    42.0,
-                                                    10,
+                                                widgets::paint_icon(
+                                                    ui.painter(),
+                                                    rect,
+                                                    Icon::Drag,
+                                                    MUTED_2,
                                                 );
-                                                ui.label(
-                                                    RichText::new(format!("{}", index + 1))
-                                                        .size(11.0)
-                                                        .color(MUTED_2),
-                                                );
-                                                ui.vertical(|ui| {
-                                                    ui.add(
-                                                        Label::new(
-                                                            RichText::new(song.display_title())
-                                                                .size(13.0)
-                                                                .strong(),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                    ui.add(
-                                                        Label::new(
-                                                            RichText::new(format!(
-                                                                "{} · {}",
-                                                                song.display_artist(),
-                                                                song.id
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(MUTED),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                });
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if widgets::icon_button(
-                                                            ui,
-                                                            Icon::Trash,
-                                                            30.0,
-                                                            true,
-                                                            false,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            remove_index = Some(index);
-                                                        }
-                                                        if widgets::icon_button(
-                                                            ui,
-                                                            Icon::Down,
-                                                            30.0,
-                                                            index + 1 < len,
-                                                            false,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            move_request = Some((index, index + 1));
-                                                        }
-                                                        if widgets::icon_button(
-                                                            ui,
-                                                            Icon::Up,
-                                                            30.0,
-                                                            index > 0,
-                                                            false,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            move_request = Some((index, index - 1));
-                                                        }
-                                                        if widgets::icon_button(
-                                                            ui,
-                                                            Icon::Plus,
-                                                            30.0,
-                                                            !song.id.trim().is_empty(),
-                                                            false,
-                                                        )
-                                                        .on_hover_text("Add this song to the queue")
-                                                        .clicked()
-                                                        {
-                                                            queue_song = Some(song.clone());
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    let row_rect = row.response.rect;
-                                    let row_response = row.response;
-                                    if row_response.dnd_hover_payload::<PlaylistDrag>().is_some() {
-                                        ui.painter().rect_stroke(
-                                            row_rect.shrink(1.0),
-                                            egui::CornerRadius::same(12),
-                                            Stroke::new(1.5, ACCENT_LIGHT),
-                                            egui::StrokeKind::Inside,
+                                            },
                                         );
-                                    }
-                                    if let Some(payload) =
-                                        row_response.dnd_release_payload::<PlaylistDrag>()
-                                    {
-                                        if payload.index != index {
-                                            move_request = Some((payload.index, index));
-                                        }
-                                    }
-                                    ui.add_space(2.0);
+                                        self.covers.draw(
+                                            ui,
+                                            &self.tx,
+                                            ctx,
+                                            song.cover_url().as_deref(),
+                                            42.0,
+                                            10,
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{}", index + 1))
+                                                .size(11.0)
+                                                .color(MUTED_2),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if widgets::icon_button(
+                                                    ui,
+                                                    Icon::Trash,
+                                                    30.0,
+                                                    true,
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    remove_index = Some(index);
+                                                }
+                                                if widgets::icon_button(
+                                                    ui,
+                                                    Icon::Down,
+                                                    30.0,
+                                                    index + 1 < len,
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    move_request = Some((index, index + 1));
+                                                }
+                                                if widgets::icon_button(
+                                                    ui,
+                                                    Icon::Up,
+                                                    30.0,
+                                                    index > 0,
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    move_request = Some((index, index - 1));
+                                                }
+                                                if widgets::icon_button(
+                                                    ui,
+                                                    Icon::Plus,
+                                                    30.0,
+                                                    !song.id.trim().is_empty(),
+                                                    false,
+                                                )
+                                                .on_hover_text("Add this song to the queue")
+                                                .clicked()
+                                                {
+                                                    queue_song = Some(song.clone());
+                                                }
+                                                ui.with_layout(
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        ui.vertical(|ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.add(
+                                                                Label::new(
+                                                                    RichText::new(
+                                                                        song.display_title(),
+                                                                    )
+                                                                    .size(13.0)
+                                                                    .strong()
+                                                                    .variation("wght", 600.0),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            ui.add(
+                                                                Label::new(
+                                                                    RichText::new(format!(
+                                                                        "{} · {}",
+                                                                        song.display_artist(),
+                                                                        song.id
+                                                                    ))
+                                                                    .size(11.0)
+                                                                    .color(MUTED),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        });
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                            let row_rect = row.response.rect;
+                            let row_response = row.response;
+                            if row_response.dnd_hover_payload::<PlaylistDrag>().is_some() {
+                                ui.painter().rect_stroke(
+                                    row_rect.shrink(1.0),
+                                    egui::CornerRadius::same(12),
+                                    Stroke::new(1.5, ACCENT_LIGHT),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if let Some(payload) =
+                                row_response.dnd_release_payload::<PlaylistDrag>()
+                            {
+                                if payload.index != index {
+                                    move_request = Some((payload.index, index));
                                 }
-                            });
+                            }
+                            ui.add_space(2.0);
+                        }
                     },
                 );
             }
@@ -705,7 +698,8 @@ impl App {
                 ui.label(
                     RichText::new("Search YouTube with yt-dlp")
                         .size(14.0)
-                        .strong(),
+                        .strong()
+                        .variation("wght", 700.0),
                 );
             });
             ui.label(
@@ -773,89 +767,89 @@ impl App {
             if !self.playlist_search_results.is_empty() {
                 ui.add_space(4.0);
                 let mut add_song: Option<PlaylistSong> = None;
-                let results_height =
-                    (self.playlist_search_results.len() as f32 * 58.0).clamp(58.0, 300.0);
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), results_height),
-                    Layout::top_down(Align::Min),
+                let fixed_height = !self.page_scroll;
+                let results_height = if fixed_height {
+                    let available = (ui.available_height() - 4.0).max(70.0);
+                    let desired =
+                        (self.playlist_search_results.len() as f32 * 58.0).clamp(70.0, 240.0);
+                    desired.min(available)
+                } else {
+                    (self.playlist_search_results.len() as f32 * 58.0).clamp(58.0, 300.0)
+                };
+                widgets::scrollable(
+                    ui,
+                    Id::new("playlist-search-results"),
+                    results_height,
                     |ui| {
-                        ScrollArea::vertical()
-                            .id_salt("playlist-search-results")
-                            .max_height(results_height)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                for hit in &self.playlist_search_results {
-                                    Frame::new()
-                                        .fill(Color32::from_rgba_unmultiplied_const(
-                                            255, 255, 255, 4,
-                                        ))
-                                        .stroke(Stroke::new(1.0, BORDER))
-                                        .corner_radius(12)
-                                        .inner_margin(Margin::symmetric(8, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                self.covers.draw(
-                                                    ui,
-                                                    &self.tx,
-                                                    ctx,
-                                                    Some(&hit.cover),
-                                                    40.0,
-                                                    9,
+                        for hit in &self.playlist_search_results {
+                            Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 4))
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(12)
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        self.covers.draw(
+                                            ui,
+                                            &self.tx,
+                                            ctx,
+                                            Some(&hit.cover),
+                                            40.0,
+                                            9,
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if button(ui, "+ Add", ButtonStyle::Active, true)
+                                                    .clicked()
+                                                {
+                                                    add_song = Some(PlaylistSong::new(
+                                                        hit.id.clone(),
+                                                        hit.title.clone(),
+                                                        hit.artist.clone(),
+                                                        Some(hit.cover.clone()),
+                                                    ));
+                                                }
+                                                ui.label(
+                                                    RichText::new(format_time(hit.duration))
+                                                        .size(11.0)
+                                                        .color(MUTED_2),
                                                 );
-                                                ui.vertical(|ui| {
-                                                    ui.add(
-                                                        Label::new(
-                                                            RichText::new(&hit.title)
-                                                                .size(12.5)
-                                                                .strong(),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                    ui.add(
-                                                        Label::new(
-                                                            RichText::new(format!(
-                                                                "{} · {}",
-                                                                hit.artist, hit.id
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(MUTED),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                });
                                                 ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
+                                                    Layout::left_to_right(Align::Center),
                                                     |ui| {
-                                                        ui.label(
-                                                            RichText::new(format_time(
-                                                                hit.duration,
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(MUTED_2),
-                                                        );
-                                                        if button(
-                                                            ui,
-                                                            "+ Add",
-                                                            ButtonStyle::Active,
-                                                            true,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            add_song = Some(PlaylistSong::new(
-                                                                hit.id.clone(),
-                                                                hit.title.clone(),
-                                                                hit.artist.clone(),
-                                                                Some(hit.cover.clone()),
-                                                            ));
-                                                        }
+                                                        ui.vertical(|ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.add(
+                                                                Label::new(
+                                                                    RichText::new(&hit.title)
+                                                                        .size(12.5)
+                                                                        .strong()
+                                                                        .variation("wght", 600.0),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            ui.add(
+                                                                Label::new(
+                                                                    RichText::new(format!(
+                                                                        "{} · {}",
+                                                                        hit.artist, hit.id
+                                                                    ))
+                                                                    .size(11.0)
+                                                                    .color(MUTED),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        });
                                                     },
                                                 );
-                                            });
-                                        });
-                                    ui.add_space(2.0);
-                                }
-                            });
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(2.0);
+                        }
                     },
                 );
                 if let Some(song) = add_song {
