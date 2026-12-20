@@ -198,6 +198,8 @@ pub struct App {
     pub(crate) search_seq: u64,
     pub(crate) queue_add_busy: bool,
     pub(crate) page_scroll: bool,
+    tray_hide_countdown: u8,
+    hyprland_tray_address: Option<String>,
     auto_zoom: f32,
     last_min_resize: Option<Instant>,
 
@@ -290,6 +292,8 @@ impl App {
             search_seq: 0,
             queue_add_busy: false,
             page_scroll: false,
+            tray_hide_countdown: 0,
+            hyprland_tray_address: None,
             auto_zoom: 1.0,
             last_min_resize: None,
             playlists,
@@ -975,7 +979,10 @@ impl App {
                 );
             }
             MprisCommand::Raise => {
+                self.tray_hide_countdown = 0;
+                self.hyprland_restore_from_tray();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
             }
@@ -1494,6 +1501,91 @@ impl App {
         }
     }
 
+    fn find_hyprland_window_address() -> Option<String> {
+        let output = std::process::Command::new("hyprctl")
+            .args(["clients", "-j"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+        let pid = std::process::id() as i64;
+        for client in value.as_array()? {
+            if client.get("pid").and_then(Value::as_i64) == Some(pid) {
+                if let Some(address) = client.get("address").and_then(Value::as_str) {
+                    return Some(address.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn hyprland_hide_to_tray(&mut self) -> bool {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return false;
+        }
+        let Some(address) = self
+            .hyprland_tray_address
+            .clone()
+            .or_else(Self::find_hyprland_window_address)
+        else {
+            return false;
+        };
+        let command = format!(
+            "return hl.dispatch(hl.dsp.window.move({{ window = \"address:{address}\", workspace = \"special:discord-music-remote\", follow = false }}))"
+        );
+        let ok = std::process::Command::new("hyprctl")
+            .arg("eval")
+            .arg(command)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if ok {
+            self.hyprland_tray_address = Some(address);
+        }
+        ok
+    }
+
+    fn hyprland_restore_from_tray(&mut self) {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return;
+        }
+        let address = self
+            .hyprland_tray_address
+            .clone()
+            .or_else(Self::find_hyprland_window_address);
+        let Some(address) = address else {
+            return;
+        };
+        let move_command = format!(
+            "return hl.dispatch(hl.dsp.window.move({{ window = \"address:{address}\", workspace = \"e+0\" }}))"
+        );
+        let _ = std::process::Command::new("hyprctl")
+            .arg("eval")
+            .arg(move_command)
+            .output();
+        let focus_command = format!(
+            "return hl.dispatch(hl.dsp.focus({{ window = \"address:{address}\" }}))"
+        );
+        let _ = std::process::Command::new("hyprctl")
+            .arg("eval")
+            .arg(focus_command)
+            .output();
+        self.hyprland_tray_address = Some(address);
+    }
+
+    fn hide_window_to_tray(&mut self, ctx: &Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // winit's `set_visible(false)` is a no-op on Wayland; minimizing and,
+        // on Hyprland, moving the window to a hidden special workspace remove
+        // it from view while keeping the process alive in the tray.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        self.hyprland_hide_to_tray();
+        ctx.request_repaint();
+    }
+
     fn update_repaint(&self, ctx: &Context) {
         let playing = self
             .state
@@ -1546,17 +1638,26 @@ impl eframe::App for App {
             && self.tray_update.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.tray_hide_countdown = 2;
+            ctx.request_repaint();
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.tray_hide_countdown > 0 {
+            self.tray_hide_countdown -= 1;
+            if self.tray_hide_countdown == 0 {
+                self.hide_window_to_tray(&ctx);
+            } else {
+                ctx.request_repaint();
+            }
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Q) && i.modifiers.command) {
             if self.tray_update.is_some() {
                 // Ctrl+Q closes the window to the tray; use Quit in the tray
                 // menu to fully exit the app.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.tray_hide_countdown = 2;
                 ctx.request_repaint();
             } else {
                 self.quitting = true;
