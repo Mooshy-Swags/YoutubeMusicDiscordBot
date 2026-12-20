@@ -11,7 +11,8 @@ use egui::{
 use serde_json::Value;
 
 use crate::api::{
-    ApiClient, ApiError, default_server_url, normalize_server_url, spawn_api, spawn_login, spawn_ws,
+    ApiClient, ApiError, default_server_url, normalize_server_url, spawn_api, spawn_import_queue,
+    spawn_login, spawn_ws,
 };
 use crate::config::{AppConfig, ConnectionStore, PlaylistSong, PlaylistStore};
 use crate::covers::CoverCache;
@@ -120,6 +121,8 @@ pub(crate) struct LocalSeek {
     pub last_sent: Option<Instant>,
     pub started: Instant,
     pub song_id: Option<String>,
+    pub playing: bool,
+    pub duration: Option<f64>,
 }
 
 pub struct Toast {
@@ -386,7 +389,38 @@ impl App {
         self.post(ctx, path, None, ApiTag::Silent);
     }
 
+    pub(crate) fn import_queue(
+        &self,
+        ctx: &Context,
+        ids: String,
+        mode: &str,
+        title: String,
+    ) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        spawn_import_queue(
+            self.tx.clone(),
+            ctx.clone(),
+            api,
+            ids,
+            mode.to_string(),
+            title,
+            Some(Duration::from_secs(300)),
+        );
+    }
+
     pub(crate) fn elapsed(&self) -> f64 {
+        if let Some(local) = &self.local_seek {
+            let mut value = local.position;
+            if local.playing {
+                value += (Instant::now() - local.anchor).as_secs_f64().max(0.0);
+            }
+            if let Some(duration) = local.duration.filter(|duration| *duration > 0.0) {
+                value = value.min(duration);
+            }
+            return value.max(0.0);
+        }
         let Some(state) = &self.state else {
             return 0.0;
         };
@@ -394,16 +428,6 @@ impl App {
             return 0.0;
         }
         let duration = state.duration().filter(|duration| *duration > 0.0);
-        if let Some(local) = &self.local_seek {
-            let mut value = local.position;
-            if state.status == "playing" {
-                value += (Instant::now() - local.anchor).as_secs_f64().max(0.0);
-            }
-            if let Some(duration) = duration {
-                value = value.min(duration);
-            }
-            return value.max(0.0);
-        }
         let base = state.current.elapsed;
         if state.status != "playing" {
             return base;
@@ -419,14 +443,11 @@ impl App {
     }
 
     fn local_elapsed_at(&self, local: &LocalSeek, now: Instant) -> f64 {
-        let Some(state) = &self.state else {
-            return local.position.max(0.0);
-        };
         let mut value = local.position;
-        if state.status == "playing" {
+        if local.playing {
             value += now.duration_since(local.anchor).as_secs_f64().max(0.0);
         }
-        if let Some(duration) = state.duration().filter(|duration| *duration > 0.0) {
+        if let Some(duration) = local.duration.filter(|duration| *duration > 0.0) {
             value = value.min(duration);
         }
         value.max(0.0)
@@ -448,7 +469,8 @@ impl App {
             .song
             .as_ref()
             .and_then(|current| current.song.song_id.clone());
-        let debounce = if self.local_seek.is_some() { 240 } else { 120 };
+        let duration = state.duration().filter(|duration| *duration > 0.0);
+        let debounce = if self.local_seek.is_some() { 240 } else { 400 };
         self.local_seek = Some(LocalSeek {
             position,
             anchor: now,
@@ -456,6 +478,8 @@ impl App {
             last_sent: None,
             started: now,
             song_id,
+            playing: state.status == "playing",
+            duration,
         });
         ctx.request_repaint();
     }
@@ -479,20 +503,18 @@ impl App {
             .song
             .as_ref()
             .and_then(|current| current.song.song_id.as_deref());
-        if state.status == "idle"
-            || current_song != local.song_id.as_deref()
-            || now.duration_since(local.started) > Duration::from_secs(8)
-        {
+        let song_changed = current_song.is_some() && current_song != local.song_id.as_deref();
+        if song_changed || now.duration_since(local.started) > Duration::from_secs(8) {
             self.local_seek = None;
             return;
         }
         if now >= local.sync_due {
             let position = {
                 let mut value = local.position;
-                if state.status == "playing" {
+                if local.playing {
                     value += now.duration_since(local.anchor).as_secs_f64().max(0.0);
                 }
-                if let Some(duration) = state.duration().filter(|duration| *duration > 0.0) {
+                if let Some(duration) = local.duration.filter(|duration| *duration > 0.0) {
                     value = value.min(duration);
                 }
                 value.max(0.0)
@@ -512,12 +534,12 @@ impl App {
     }
 
     fn reconcile_local_seek(&mut self, incoming_elapsed: f64) {
+        const RECONCILE_GRACE: Duration = Duration::from_millis(1200);
         let now = Instant::now();
         let Some(local) = self.local_seek.clone() else {
             return;
         };
         let Some(state) = &self.state else {
-            self.local_seek = None;
             return;
         };
         let current_song = state
@@ -525,8 +547,15 @@ impl App {
             .song
             .as_ref()
             .and_then(|current| current.song.song_id.as_deref());
-        if current_song != local.song_id.as_deref() || state.status == "idle" {
+        if current_song.is_some() && current_song != local.song_id.as_deref() {
             self.local_seek = None;
+            return;
+        }
+        // Ignore temporary idle/zero states while the server processes the seek.
+        if now.duration_since(local.started) < RECONCILE_GRACE {
+            return;
+        }
+        if state.status == "idle" {
             return;
         }
         if local.last_sent.is_some() {
@@ -785,7 +814,8 @@ impl App {
                             fetched.name.trim().to_string()
                         };
                         let count = fetched.songs.len();
-                        let playlist = crate::config::Playlist::new(name.clone(), fetched.songs);
+                        let mut playlist = crate::config::Playlist::new(name.clone(), fetched.songs);
+                        playlist.imported = true;
                         let id = playlist.id.clone();
                         self.playlists.playlists.push(playlist);
                         self.playlists.save();
@@ -821,7 +851,8 @@ impl App {
                             name.trim().to_string()
                         };
                         let count = songs.len();
-                        let playlist = crate::config::Playlist::new(name.clone(), songs);
+                        let mut playlist = crate::config::Playlist::new(name.clone(), songs);
+                        playlist.imported = true;
                         let id = playlist.id.clone();
                         self.playlists.playlists.push(playlist);
                         self.playlists.save();
@@ -1524,24 +1555,6 @@ impl eframe::App for App {
                         }
                     });
                 });
-            let has_song = self
-                .state
-                .as_ref()
-                .and_then(|state| state.current.song.as_ref())
-                .is_some();
-            if self.tab != Tab::Player && has_song {
-                egui::Panel::bottom("mini-player")
-                    .exact_size(66.0)
-                    .show_separator_line(false)
-                    .frame(
-                        Frame::new()
-                            .fill(Color32::from_rgb(22, 29, 42))
-                            .inner_margin(Margin::symmetric(10, 6)),
-                    )
-                    .show(ui, |ui| {
-                        self.draw_mini_player(ui, &ctx);
-                    });
-            }
         }
 
         CentralPanel::default()

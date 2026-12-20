@@ -27,7 +27,7 @@ impl App {
             let left_width = ((width - gap) * 0.58).max(380.0);
             let right_width = (width - gap - left_width).max(320.0);
             let lyrics_height = if fixed_height {
-                (ui.available_height() - 16.0).clamp(360.0, 820.0)
+                (ui.available_height() - 16.0).max(360.0)
             } else {
                 560.0
             };
@@ -52,7 +52,7 @@ impl App {
             self.draw_player_card(ui, ctx, &state, elapsed);
             ui.add_space(14.0);
             let lyrics_height = if fixed_height {
-                (ui.available_height() - 16.0).clamp(240.0, 820.0)
+                (ui.available_height() - 16.0).max(240.0)
             } else {
                 430.0
             };
@@ -404,7 +404,7 @@ impl App {
                 .iter()
                 .map(|word| word.end)
                 .fold(f64::NEG_INFINITY, f64::max);
-            if last_end.is_finite() && position < last_end + 0.10 {
+            if last_end.is_finite() && position < last_end + 0.30 {
                 active_index -= 1;
             } else {
                 break;
@@ -423,7 +423,7 @@ impl App {
         let mut seek_to: Option<f64> = None;
         let now = Instant::now();
 
-        let scroll_height = (body_height - 38.0).max(100.0);
+        let scroll_height = (body_height - 49.0).max(100.0);
         let song_key = state
             .current
             .song
@@ -431,7 +431,7 @@ impl App {
             .and_then(|current| current.song.song_id.clone())
             .unwrap_or_default();
         let mut active_row_rect: Option<egui::Rect> = None;
-        let output = widgets::scrollable_show(ui, Id::new("lyrics-scroll"), scroll_height, |ui| {
+        let _ = widgets::scrollable_show(ui, Id::new("lyrics-scroll"), scroll_height, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let hovered = ui.rect_contains_pointer(ui.max_rect());
             let scrolled = ui.input(|input| input.smooth_scroll_delta.y != 0.0);
@@ -571,24 +571,15 @@ impl App {
         if let Some(target) = seek_to {
             self.seek_local(ctx, target);
         }
-        let active_visible = active_row_rect
-            .map(|rect| rect.intersects(output.inner_rect))
-            .unwrap_or(true);
-        let show_jump = active_index >= 0
-            && active_row_rect.is_some()
-            && !active_visible
-            && scroll_target.is_none();
-        if show_jump {
-            ui.vertical_centered(|ui| {
-                if button(ui, "Jump to current line", ButtonStyle::Active, true).clicked() {
-                    self.lyrics_auto_scroll = true;
-                    self.lyrics_resume_at = None;
-                    self.lyrics_last_active = -2;
-                    self.lyrics_scroll_pending = true;
-                    ctx.request_repaint();
-                }
-            });
-        }
+        ui.vertical_centered(|ui| {
+            if button(ui, "Jump to current line", ButtonStyle::Active, true).clicked() {
+                self.lyrics_auto_scroll = true;
+                self.lyrics_resume_at = None;
+                self.lyrics_last_active = -2;
+                self.lyrics_scroll_pending = true;
+                ctx.request_repaint();
+            }
+        });
     }
 }
 

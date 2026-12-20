@@ -233,6 +233,64 @@ pub fn spawn_login(tx: Sender<AppEvent>, ctx: Context, server_url: String, secre
     });
 }
 
+pub fn spawn_import_queue(
+    tx: Sender<AppEvent>,
+    ctx: Context,
+    client: ApiClient,
+    ids: String,
+    mode: String,
+    title: String,
+    timeout: Option<Duration>,
+) {
+    std::thread::spawn(move || {
+        let import = client.request(
+            "POST",
+            "/api/queue/import",
+            Some(json!({ "ids": ids, "mode": mode, "title": title })),
+            timeout,
+        );
+        let result = match import {
+            Err(err) if err.status == 404 || err.status == 405 => {
+                // Older server builds do not expose /api/queue/import.
+                // Fall back to the legacy clear + /api/play ID-chain flow.
+                let mut clear_error = None;
+                if mode == "replace" {
+                    if let Err(err) = client.request(
+                        "POST",
+                        "/api/queue/clear",
+                        Some(json!({})),
+                        None,
+                    ) {
+                        if !err
+                            .message
+                            .to_ascii_lowercase()
+                            .contains("already empty")
+                        {
+                            clear_error = Some(err);
+                        }
+                    }
+                }
+                if let Some(err) = clear_error {
+                    Err(err)
+                } else {
+                    client.request(
+                        "POST",
+                        "/api/play",
+                        Some(json!({ "query": ids })),
+                        timeout,
+                    )
+                }
+            }
+            other => other,
+        };
+        let _ = tx.send(AppEvent::ApiDone {
+            tag: ApiTag::ImportQueue { mode, title },
+            result,
+        });
+        ctx.request_repaint();
+    });
+}
+
 pub fn spawn_api(
     tx: Sender<AppEvent>,
     ctx: Context,

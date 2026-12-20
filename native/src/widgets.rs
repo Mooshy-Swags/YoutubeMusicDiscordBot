@@ -655,25 +655,82 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
         }
         Icon::Loop | Icon::LoopOne => {
-            line(painter, rect, 0.24, 0.36, 0.72, 0.36, stroke);
-            line(painter, rect, 0.72, 0.36, 0.64, 0.26, stroke);
-            line(painter, rect, 0.72, 0.36, 0.64, 0.46, stroke);
-            line(painter, rect, 0.76, 0.64, 0.28, 0.64, stroke);
-            line(painter, rect, 0.28, 0.64, 0.36, 0.54, stroke);
-            line(painter, rect, 0.28, 0.64, 0.36, 0.74, stroke);
+            let icon_stroke = Stroke::new((rect.width() * 0.075).clamp(1.4, 2.6), color);
+            let p = |x: f32, y: f32| -> Pos2 {
+                pos2(
+                    rect.left() + (x / 24.0) * rect.width(),
+                    rect.top() + (y / 24.0) * rect.height(),
+                )
+            };
+            let paint_polyline = |points: &[Pos2]| {
+                painter.add(Shape::line(points.to_vec(), icon_stroke));
+                for point in points {
+                    painter.circle_filled(*point, icon_stroke.width * 0.5, color);
+                }
+            };
+            // RepeatIcon / RepeatOneIcon from the web client's Icons.tsx.
+            paint_polyline(&[p(17.0, 2.5), p(20.5, 6.0), p(17.0, 9.5)]);
+            paint_polyline(&[p(7.0, 21.5), p(3.5, 18.0), p(7.0, 14.5)]);
+            let mut top_path = vec![p(3.5, 11.0), p(3.5, 9.5)];
+            let top_center = p(7.0, 9.5);
+            let top_radius = (3.5 / 24.0) * rect.width();
+            for i in 1..=8 {
+                let t = i as f32 / 8.0;
+                let angle = PI + t * (PI * 0.5);
+                top_path.push(pos2(
+                    top_center.x + top_radius * angle.cos(),
+                    top_center.y + top_radius * angle.sin(),
+                ));
+            }
+            top_path.push(p(20.0, 6.0));
+            paint_polyline(&top_path);
+            let mut bottom_path = vec![p(20.5, 13.0), p(20.5, 14.5)];
+            let bottom_center = p(17.0, 14.5);
+            let bottom_radius = (3.5 / 24.0) * rect.width();
+            for i in 1..=8 {
+                let t = i as f32 / 8.0;
+                let angle = t * (PI * 0.5);
+                bottom_path.push(pos2(
+                    bottom_center.x + bottom_radius * angle.cos(),
+                    bottom_center.y + bottom_radius * angle.sin(),
+                ));
+            }
+            bottom_path.push(p(4.0, 18.0));
+            paint_polyline(&bottom_path);
             if icon == Icon::LoopOne {
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
+                let label = weighted_galley(
+                    painter,
                     "1",
-                    FontId::new(rect.width() * 0.34, FontFamily::Proportional),
+                    FontId::new((8.0 / 24.0) * rect.width(), FontFamily::Proportional),
+                    color,
+                    700.0,
+                );
+                painter.galley(
+                    p(12.0, 12.4) - label.size() * 0.5,
+                    label,
                     color,
                 );
             }
         }
         Icon::Lyrics => {
-            for y in [0.26, 0.42, 0.58, 0.74] {
-                line(painter, rect, 0.2, y, 0.8, y, stroke);
+            let icon_stroke = Stroke::new((rect.width() * 0.075).clamp(1.4, 2.6), color);
+            let p = |x: f32, y: f32| -> Pos2 {
+                pos2(
+                    rect.left() + (x / 24.0) * rect.width(),
+                    rect.top() + (y / 24.0) * rect.height(),
+                )
+            };
+            for (x1, x2, y) in [
+                (4.0, 20.0, 6.0),
+                (4.0, 15.0, 10.5),
+                (4.0, 18.0, 15.0),
+                (4.0, 12.0, 19.5),
+            ] {
+                let a = p(x1, y);
+                let b = p(x2, y);
+                painter.line_segment([a, b], icon_stroke);
+                painter.circle_filled(a, icon_stroke.width * 0.5, color);
+                painter.circle_filled(b, icon_stroke.width * 0.5, color);
             }
         }
         Icon::Translate => {
@@ -1568,6 +1625,33 @@ pub fn multiline_input(
                     .id(id)
                     .frame(Frame::NONE)
                     .hint_text(hint)
+                    .desired_width(width),
+            )
+        })
+        .inner
+}
+
+pub fn multiline_read_only(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &str,
+    width: f32,
+    rows: usize,
+) -> Response {
+    let frame = Frame::new()
+        .fill(INPUT_BG)
+        .stroke(Stroke::new(1.0, BORDER_STRONG))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(12, 10));
+    let mut value = text.to_string();
+    frame
+        .show(ui, |ui| {
+            ui.add_sized(
+                [width, (rows as f32) * 20.0],
+                TextEdit::multiline(&mut value)
+                    .id(id)
+                    .frame(Frame::NONE)
+                    .interactive(false)
                     .desired_width(width),
             )
         })

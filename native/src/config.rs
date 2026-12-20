@@ -324,6 +324,8 @@ pub struct Playlist {
     pub name: String,
     #[serde(default)]
     pub songs: Vec<PlaylistSong>,
+    #[serde(default)]
+    pub imported: bool,
 }
 
 impl Playlist {
@@ -338,6 +340,7 @@ impl Playlist {
             id: new_playlist_id(),
             name,
             songs,
+            imported: false,
         }
     }
 

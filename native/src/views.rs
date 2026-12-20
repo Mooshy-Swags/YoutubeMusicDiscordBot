@@ -940,19 +940,11 @@ impl App {
                         if chain.is_empty() {
                             self.add_toast("This playlist has no video IDs.", ToastLevel::Info);
                         } else {
-                            self.post_timeout(
+                            self.import_queue(
                                 ctx,
-                                "/api/queue/import",
-                                Some(serde_json::json!({
-                                    "ids": chain,
-                                    "mode": "append",
-                                    "title": playlist.name
-                                })),
-                                crate::events::ApiTag::ImportQueue {
-                                    mode: "append".to_string(),
-                                    title: playlist.name.clone(),
-                                },
-                                Some(std::time::Duration::from_secs(300)),
+                                chain,
+                                "append",
+                                playlist.name.clone(),
                             );
                             self.add_toast(
                                 format!("Adding “{}” to the queue…", playlist.name),
@@ -1208,7 +1200,7 @@ impl App {
                     self.modal = ModalState::SaveQueue { songs, new_name };
                 }
             }
-            ModalState::ExportText { title, mut text } => {
+            ModalState::ExportText { title, text } => {
                 let mut close = false;
                 let modal_frame = Frame::new()
                     .fill(crate::widgets::CARD)
@@ -1244,11 +1236,10 @@ impl App {
                                 .color(MUTED),
                         );
                         ui.add_space(4.0);
-                        widgets::multiline_input(
+                        widgets::multiline_read_only(
                             ui,
                             Id::new("export-ids-text"),
-                            &mut text,
-                            "",
+                            &text,
                             460.0,
                             5,
                         );

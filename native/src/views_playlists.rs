@@ -10,7 +10,7 @@ use crate::app::{
     App, IdImportTarget, ModalState, PlaylistOrderDragState, PlaylistSongDragState,
 };
 use crate::config::{Playlist, PlaylistSong};
-use crate::events::{ApiTag, ToastLevel};
+use crate::events::ToastLevel;
 use crate::widgets::{
     self, BORDER, ButtonStyle, Icon, MUTED, MUTED_2, TEXT, button, text_input,
 };
@@ -178,7 +178,7 @@ impl App {
             let max_list = if self.page_scroll {
                 560.0
             } else {
-                (ui.available_height() - 6.0).clamp(68.0, 560.0)
+                ui.available_height().max(68.0)
             };
             widgets::scrollable_fit(
                 ui,
@@ -426,20 +426,32 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 4.0).max(160.0));
                     widgets::eyebrow(ui, "Playlist");
-                    let mut name = playlist.name.clone();
-                    let response = text_input(
-                        ui,
-                        Id::new(("playlist-name", &playlist.id)),
-                        &mut name,
-                        "Playlist name",
-                        (ui.available_width() - 30.0).max(120.0),
-                        false,
-                    );
-                    if name != playlist.name {
-                        playlist.name = name;
-                        changed = true;
+                    if playlist.imported {
+                        ui.add_space(1.0);
+                        ui.label(
+                            RichText::new(&playlist.name)
+                                .size(16.0)
+                                .strong()
+                                .variation("wght", 700.0)
+                                .color(TEXT),
+                        );
+                        ui.add_space(3.0);
+                    } else {
+                        let mut name = playlist.name.clone();
+                        let response = text_input(
+                            ui,
+                            Id::new(("playlist-name", &playlist.id)),
+                            &mut name,
+                            "Playlist name",
+                            (ui.available_width() - 30.0).max(120.0),
+                            false,
+                        );
+                        if name != playlist.name {
+                            playlist.name = name;
+                            changed = true;
+                        }
+                        let _ = response;
                     }
-                    let _ = response;
                     ui.label(
                         RichText::new(format!(
                             "{} song{} · local playlist",
@@ -460,19 +472,11 @@ impl App {
                                     ToastLevel::Info,
                                 );
                             } else {
-                                self.post_timeout(
+                                self.import_queue(
                                     ctx,
-                                    "/api/queue/import",
-                                    Some(serde_json::json!({
-                                        "ids": chain,
-                                        "mode": "replace",
-                                        "title": playlist.name
-                                    })),
-                                    ApiTag::ImportQueue {
-                                        mode: "replace".to_string(),
-                                        title: playlist.name.clone(),
-                                    },
-                                    Some(Duration::from_secs(300)),
+                                    chain,
+                                    "replace",
+                                    playlist.name.clone(),
                                 );
                                 self.add_toast(
                                     format!("Loading “{}” into the queue…", playlist.name),
@@ -488,19 +492,11 @@ impl App {
                                     ToastLevel::Info,
                                 );
                             } else {
-                                self.post_timeout(
+                                self.import_queue(
                                     ctx,
-                                    "/api/queue/import",
-                                    Some(serde_json::json!({
-                                        "ids": chain,
-                                        "mode": "append",
-                                        "title": playlist.name
-                                    })),
-                                    ApiTag::ImportQueue {
-                                        mode: "append".to_string(),
-                                        title: playlist.name.clone(),
-                                    },
-                                    Some(Duration::from_secs(300)),
+                                    chain,
+                                    "append",
+                                    playlist.name.clone(),
                                 );
                                 self.add_toast(
                                     format!("Adding “{}” to the queue…", playlist.name),
@@ -638,7 +634,7 @@ impl App {
             } else {
                 let fixed_height = !self.page_scroll;
                 let max_songs_height = if fixed_height {
-                    (ui.available_height() - 112.0 - 16.0).clamp(110.0, 520.0)
+                    (ui.available_height() - 4.0).max(110.0)
                 } else {
                     330.0
                 };
@@ -851,20 +847,7 @@ impl App {
                     self.add_toast("That song has no YouTube ID.", ToastLevel::Info);
                 } else {
                     let title = song.display_title().to_string();
-                    self.post_timeout(
-                        ctx,
-                        "/api/queue/import",
-                        Some(serde_json::json!({
-                            "ids": song.id,
-                            "mode": "append",
-                            "title": title
-                        })),
-                        ApiTag::ImportQueue {
-                            mode: "append".to_string(),
-                            title,
-                        },
-                        Some(Duration::from_secs(300)),
-                    );
+                    self.import_queue(ctx, song.id, "append", title);
                     self.add_toast("Adding song to the queue…", ToastLevel::Info);
                 }
             }
