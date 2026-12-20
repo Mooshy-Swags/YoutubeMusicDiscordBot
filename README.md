@@ -268,6 +268,11 @@ visual style and functionality:
 
 - Player, queue, search/prompt dialogs, live lyrics with readings/translations
   and word-by-word highlighting, settings, toasts and reconnect handling.
+  Multiple saved server connections can be switched from the topbar/Settings
+  dropdown or added with **Add new connection…**; search results are fetched
+  locally with `yt-dlp` before queueing a video for the bot to download. Inter
+  is bundled with the app, and the queue/playlist lists support drag-and-drop
+  reordering.
 - **Playlists tab:** multiple local playlists stored in
   `$XDG_DATA_HOME/discord-music-remote-native/playlists.json` as song ID,
   title, artist and cover art (playlist cover = first song's art).

@@ -3,15 +3,15 @@ use std::f32::consts::PI;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Margin, Painter,
     Pos2, Rect, Response, RichText, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
-    Ui, Vec2, pos2, vec2,
+    TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
 pub const BG: Color32 = Color32::from_rgb(9, 11, 16);
 pub const BG_SOFT: Color32 = Color32::from_rgb(15, 18, 25);
-pub const CARD: Color32 = Color32::from_rgb(20, 25, 35);
-pub const CARD_2: Color32 = Color32::from_rgb(26, 33, 48);
-pub const BORDER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 20);
-pub const BORDER_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 38);
+pub const CARD: Color32 = Color32::from_rgb(22, 28, 40);
+pub const CARD_2: Color32 = Color32::from_rgb(29, 37, 53);
+pub const BORDER: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 22);
+pub const BORDER_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 42);
 pub const TEXT: Color32 = Color32::from_rgb(243, 246, 251);
 pub const MUTED: Color32 = Color32::from_rgb(154, 165, 184);
 pub const MUTED_2: Color32 = Color32::from_rgb(111, 122, 143);
@@ -22,7 +22,7 @@ pub const ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(88, 101, 
 pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
 pub const DANGER_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(248, 113, 113, 42);
 pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
-pub const INPUT_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 12);
+pub const INPUT_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 16);
 pub const TOAST_BG: Color32 = Color32::from_rgb(22, 29, 42);
 
 pub fn setup_style(ctx: &egui::Context) {
@@ -80,28 +80,23 @@ fn install_system_fonts(ctx: &egui::Context) {
 
     let mut fonts = egui::FontDefinitions::default();
 
-    let sans_candidates = [
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/inter/Inter-Regular.ttf",
-        "/usr/share/fonts/adwaita/AdwaitaSans-Regular.ttf",
-    ];
-    for path in sans_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "ui-sans".to_string(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(0, "ui-sans".to_string());
-            break;
-        }
-    }
+    // Bundle Inter with the app so the typography matches the web/Electron client.
+    fonts.font_data.insert(
+        "inter".to_string(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter.ttf"
+        ))),
+    );
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "inter".to_string());
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .push("inter".to_string());
 
     let cjk_candidates = [
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -128,6 +123,83 @@ fn install_system_fonts(ctx: &egui::Context) {
     }
 
     ctx.set_fonts(fonts);
+}
+
+/// Paint the same dark radial-gradient backdrop as the web client's body CSS.
+pub fn paint_app_background(ui: &Ui) {
+    let rect = ui.max_rect();
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let cols = 48usize;
+    let rows = 30usize;
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices((cols + 1) * (rows + 1));
+    mesh.reserve_triangles(cols * rows * 2);
+    let bg = [9.0f32, 11.0, 16.0];
+
+    let blends = [
+        (
+            rect.left() + rect.width() * 0.12,
+            rect.top() - rect.height() * 0.10,
+            1100.0f32,
+            650.0f32,
+            0.12f32,
+            0.60f32,
+            [88.0f32, 101.0, 242.0],
+        ),
+        (
+            rect.left() + rect.width() * 0.95,
+            rect.top(),
+            900.0f32,
+            600.0f32,
+            0.10f32,
+            0.55f32,
+            [124.0f32, 134.0, 255.0],
+        ),
+    ];
+
+    for row in 0..=rows {
+        let ty = row as f32 / rows as f32;
+        let y = rect.top() + rect.height() * ty;
+        for col in 0..=cols {
+            let tx = col as f32 / cols as f32;
+            let x = rect.left() + rect.width() * tx;
+            let mut color = bg;
+            for (cx, cy, rx, ry, alpha, stop, glow) in blends {
+                let dx = (x - cx) / rx;
+                let dy = (y - cy) / ry;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let strength = (1.0 - dist / stop).clamp(0.0, 1.0) * alpha;
+                if strength > 0.0 {
+                    for channel in 0..3 {
+                        color[channel] =
+                            color[channel] * (1.0 - strength) + glow[channel] * strength;
+                    }
+                }
+            }
+            mesh.colored_vertex(
+                pos2(x, y),
+                Color32::from_rgb(
+                    color[0].round().clamp(0.0, 255.0) as u8,
+                    color[1].round().clamp(0.0, 255.0) as u8,
+                    color[2].round().clamp(0.0, 255.0) as u8,
+                ),
+            );
+        }
+    }
+    let stride = (cols + 1) as u32;
+    for row in 0..rows as u32 {
+        for col in 0..cols as u32 {
+            let a = row * stride + col;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, d, c);
+        }
+    }
+    ui.painter().add(Shape::mesh(mesh));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,11 +528,96 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 }
 
 pub fn logo_mark(ui: &mut Ui, size: f32) {
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::new("discord-music-remote-logo-texture");
+    let existing = ctx.data_mut(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = if let Some(texture) = existing {
+        texture
+    } else {
+        let bytes = include_bytes!("../../client/public/icons/icon-512.png");
+        let decoded = image::load_from_memory(bytes)
+            .map(|image| image.to_rgba8())
+            .ok();
+        let texture = if let Some(rgba) = decoded {
+            let (width, height) = rgba.dimensions();
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                rgba.as_raw(),
+            );
+            ctx.load_texture("discord-music-remote-logo", image, TextureOptions::LINEAR)
+        } else {
+            let image = egui::ColorImage::filled([64, 64], ACCENT);
+            ctx.load_texture(
+                "discord-music-remote-logo-fallback",
+                image,
+                TextureOptions::LINEAR,
+            )
+        };
+        ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    };
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same((size * 0.27) as u8), ACCENT);
-    let icon_rect = rect.shrink(size * 0.2);
-    paint_icon(painter, icon_rect, Icon::Headphones, Color32::WHITE);
+    let image = egui::Image::new(egui::load::SizedTexture::new(texture.id(), rect.size()))
+        .fit_to_exact_size(rect.size());
+    ui.put(rect, image);
+}
+
+fn paint_rounded_gradient_rect(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    top: Color32,
+    bottom: Color32,
+) {
+    let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let slices = ((rect.height() * 0.6).ceil() as usize).clamp(8, 32);
+    let mut mesh = egui::Mesh::default();
+    let inset_at = |y: f32| -> f32 {
+        if radius <= 0.0 {
+            return 0.0;
+        }
+        let top_center = rect.top() + radius;
+        let bottom_center = rect.bottom() - radius;
+        let dy = if y < top_center {
+            top_center - y
+        } else if y > bottom_center {
+            y - bottom_center
+        } else {
+            0.0
+        };
+        if dy <= 0.0 {
+            0.0
+        } else if dy >= radius {
+            radius
+        } else {
+            radius - (radius * radius - dy * dy).sqrt()
+        }
+    };
+    let mix = |t: f32, a: Color32, b: Color32| -> Color32 {
+        let lerp = |x: u8, y: u8| -> u8 {
+            (x as f32 + (y as f32 - x as f32) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+    };
+    for index in 0..=slices {
+        let t = index as f32 / slices as f32;
+        let y = rect.top() + rect.height() * t;
+        let inset = inset_at(y);
+        let color = mix(t, top, bottom);
+        mesh.colored_vertex(pos2(rect.left() + inset, y), color);
+        mesh.colored_vertex(pos2(rect.right() - inset, y), color);
+    }
+    for index in 0..slices as u32 {
+        let a = index * 2;
+        let b = a + 1;
+        let c = a + 2;
+        let d = a + 3;
+        mesh.add_triangle(a, c, b);
+        mesh.add_triangle(b, c, d);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -534,7 +691,22 @@ pub fn button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool) -> Re
         ButtonStyle::Ghost => Stroke::new(1.0, BORDER_STRONG),
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(19), fill);
+    if style == ButtonStyle::Primary && enabled {
+        let (top, bottom) = if hovered {
+            (
+                Color32::from_rgb(107, 119, 255),
+                Color32::from_rgb(80, 92, 224),
+            )
+        } else {
+            (
+                Color32::from_rgb(99, 111, 245),
+                Color32::from_rgb(71, 82, 196),
+            )
+        };
+        paint_rounded_gradient_rect(painter, rect, 19.0, top, bottom);
+    } else {
+        painter.rect_filled(rect, CornerRadius::same(19), fill);
+    }
     if stroke != Stroke::NONE {
         painter.rect_stroke(rect, CornerRadius::same(19), stroke, StrokeKind::Inside);
     }
@@ -651,6 +823,13 @@ pub fn labeled_icon_button(
     }
 }
 
+pub fn nav_button_width(ui: &Ui, label: &str, badge: Option<i64>) -> f32 {
+    let font = FontId::new(13.5, FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, TEXT);
+    let badge_extra = if badge.is_some() { 24.0 } else { 0.0 };
+    16.0 + 20.0 + 7.0 + galley.size().x + 14.0 + badge_extra
+}
+
 pub fn nav_button(
     ui: &mut Ui,
     icon: Icon,
@@ -751,18 +930,118 @@ pub fn bottom_nav_button(
 }
 
 pub fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> egui::InnerResponse<()> {
-    Frame::new()
+    let inner = Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(22)
         .inner_margin(Margin::same(20))
         .shadow(Shadow {
-            offset: [0, 10],
-            blur: 30,
+            offset: [0, 12],
+            blur: 38,
             spread: 0,
-            color: Color32::from_black_alpha(70),
+            color: Color32::from_black_alpha(110),
         })
-        .show(ui, add_contents)
+        .show(ui, add_contents);
+    let rect = inner.response.rect;
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect.shrink(1.0),
+        CornerRadius::same(21),
+        Stroke::new(1.0, Color32::from_white_alpha(16)),
+        StrokeKind::Inside,
+    );
+    inner
+}
+
+pub fn full_width_button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool) -> Response {
+    let height = 38.0;
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, height),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = enabled && response.hovered();
+    let text_color = if !enabled {
+        MUTED_2
+    } else {
+        match style {
+            ButtonStyle::Primary => Color32::WHITE,
+            ButtonStyle::Ghost => TEXT,
+            ButtonStyle::Danger => Color32::from_rgb(254, 202, 202),
+            ButtonStyle::Active => ACCENT_LIGHT,
+        }
+    };
+    let fill = match style {
+        ButtonStyle::Primary => {
+            if !enabled {
+                Color32::from_rgba_unmultiplied_const(88, 101, 242, 70)
+            } else if hovered {
+                Color32::from_rgb(107, 119, 255)
+            } else {
+                ACCENT
+            }
+        }
+        ButtonStyle::Ghost => {
+            if hovered {
+                Color32::from_rgba_unmultiplied_const(255, 255, 255, 24)
+            } else {
+                Color32::from_rgba_unmultiplied_const(255, 255, 255, 9)
+            }
+        }
+        ButtonStyle::Danger => {
+            if hovered {
+                Color32::from_rgba_unmultiplied_const(248, 113, 113, 70)
+            } else {
+                DANGER_SOFT
+            }
+        }
+        ButtonStyle::Active => ACCENT_SOFT,
+    };
+    let stroke = match style {
+        ButtonStyle::Primary => Stroke::NONE,
+        ButtonStyle::Active => Stroke::new(1.0, ACCENT),
+        ButtonStyle::Danger => Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied_const(248, 113, 113, 140),
+        ),
+        ButtonStyle::Ghost => Stroke::new(1.0, BORDER_STRONG),
+    };
+    let painter = ui.painter();
+    if style == ButtonStyle::Primary && enabled {
+        let (top, bottom) = if hovered {
+            (
+                Color32::from_rgb(107, 119, 255),
+                Color32::from_rgb(80, 92, 224),
+            )
+        } else {
+            (
+                Color32::from_rgb(99, 111, 245),
+                Color32::from_rgb(71, 82, 196),
+            )
+        };
+        paint_rounded_gradient_rect(painter, rect, 19.0, top, bottom);
+    } else {
+        painter.rect_filled(rect, CornerRadius::same(19), fill);
+    }
+    if stroke != Stroke::NONE {
+        painter.rect_stroke(rect, CornerRadius::same(19), stroke, StrokeKind::Inside);
+    }
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(13.5, FontFamily::Proportional),
+        text_color,
+    );
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 pub fn text_input(

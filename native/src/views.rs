@@ -22,26 +22,21 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {
-                let rect = ui.max_rect();
-                ui.painter().circle_filled(
-                    egui::pos2(rect.left() + 80.0, rect.top() - 60.0),
-                    480.0,
-                    Color32::from_rgba_unmultiplied_const(88, 101, 242, 22),
-                );
-                ui.painter().circle_filled(
-                    egui::pos2(rect.right() - 80.0, rect.top() - 40.0),
-                    420.0,
-                    Color32::from_rgba_unmultiplied_const(124, 134, 255, 16),
-                );
+                widgets::paint_app_background(ui);
+                let card_width = ((ui.available_width() - 28.0).max(280.0)).min(440.0);
+                let input_width = (card_width - 84.0).max(120.0);
+                let viewport_height = ui.available_height();
+                let estimated_height = if self.login_show_server { 380.0 } else { 300.0 };
+                let top_space = ((viewport_height - estimated_height) * 0.5).max(20.0);
                 ScrollArea::vertical().show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.add_space(24.0);
+                        ui.add_space(top_space);
                         ui.allocate_ui_with_layout(
-                            vec2(440.0, 0.0),
+                            vec2(card_width, 0.0),
                             Layout::top_down(Align::Min),
                             |ui| {
                                 widgets::card(ui, |ui| {
-                                    ui.set_width(390.0);
+                                    ui.set_width((card_width - 40.0).max(200.0));
                                     ui.horizontal(|ui| {
                                         widgets::logo_mark(ui, 48.0);
                                         ui.add_space(4.0);
@@ -85,7 +80,7 @@ impl App {
                                         Id::new("login-secret"),
                                         &mut self.login_secret,
                                         "Master password or personal token",
-                                        356.0,
+                                        input_width,
                                         true,
                                     );
                                     let mut submit = secret_response.lost_focus()
@@ -115,7 +110,7 @@ impl App {
                                             Id::new("login-server"),
                                             &mut self.login_server,
                                             "http://192.168.1.126:8765",
-                                            356.0,
+                                            input_width,
                                             false,
                                         );
                                         submit |= server_response.lost_focus()
@@ -130,16 +125,25 @@ impl App {
                                         );
                                     }
                                     ui.add_space(4.0);
-                                    let label = if self.login_busy {
-                                        "Connecting…"
-                                    } else {
-                                        "Connect"
-                                    };
-                                    if button(ui, label, ButtonStyle::Primary, !self.login_busy)
-                                        .clicked()
-                                    {
-                                        submit = true;
-                                    }
+                                    ui.horizontal(|ui| {
+                                        let label = if self.login_busy {
+                                            "Connecting…"
+                                        } else {
+                                            "Connect"
+                                        };
+                                        if button(ui, label, ButtonStyle::Primary, !self.login_busy)
+                                            .clicked()
+                                        {
+                                            submit = true;
+                                        }
+                                        if self.login_is_add && self.config.is_some() {
+                                            if button(ui, "Cancel", ButtonStyle::Ghost, !self.login_busy)
+                                                .clicked()
+                                            {
+                                                self.cancel_add_connection();
+                                            }
+                                        }
+                                    });
                                     if submit {
                                         self.submit_login(&ctx.clone());
                                     }
@@ -165,8 +169,9 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {
+                widgets::paint_app_background(ui);
                 ui.vertical_centered(|ui| {
-                    ui.add_space((ctx.content_rect().height() * 0.28).max(50.0));
+                    ui.add_space(((ctx.content_rect().height() - 140.0) * 0.5).max(24.0));
                     widgets::logo_mark(ui, 56.0);
                     ui.add_space(14.0);
                     ui.spinner();
@@ -179,7 +184,7 @@ impl App {
                     ui.label(RichText::new(text).size(14.0).color(MUTED));
                     ui.add_space(14.0);
                     if button(ui, "Log out", ButtonStyle::Ghost, true).clicked() {
-                        self.logout(None);
+                        self.logout(&ctx, None);
                     }
                 });
             });
@@ -405,6 +410,9 @@ impl App {
             .unwrap_or_default();
         let mut close = false;
         let mut logout = false;
+        let mut switch_server: Option<String> = None;
+        let mut add_connection = false;
+        let connections = self.connections.connections.clone();
         let modal_frame = Frame::new()
             .fill(crate::widgets::CARD)
             .stroke(Stroke::new(1.0, BORDER_STRONG))
@@ -436,7 +444,7 @@ impl App {
                             })
                             .unwrap_or_else(|| "Signed in".to_string()),
                     ),
-                    ("Server", server_url),
+                    ("Server", server_url.clone()),
                     (
                         "Voice",
                         state
@@ -462,6 +470,34 @@ impl App {
                     });
                     ui.add_space(2.0);
                 }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Connection").size(12.0).color(MUTED));
+                egui::ComboBox::from_id_salt("settings-server-dropdown")
+                    .width(370.0)
+                    .selected_text(
+                        RichText::new(crate::app::display_server_label(&server_url))
+                            .size(12.5)
+                            .color(TEXT),
+                    )
+                    .show_ui(ui, |ui| {
+                        for connection in &connections {
+                            if ui
+                                .selectable_label(
+                                    connection.server_url == server_url,
+                                    crate::app::display_server_label(&connection.server_url),
+                                )
+                                .clicked()
+                            {
+                                switch_server = Some(connection.server_url.clone());
+                            }
+                        }
+                        if !connections.is_empty() {
+                            ui.separator();
+                        }
+                        if ui.selectable_label(false, "Add new connection…").clicked() {
+                            add_connection = true;
+                        }
+                    });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if button(ui, "Close", ButtonStyle::Ghost, true).clicked() {
@@ -472,8 +508,12 @@ impl App {
                     }
                 });
             });
-        if logout {
-            self.logout(None);
+        if let Some(server_url) = switch_server {
+            self.switch_connection(ctx, &server_url);
+        } else if add_connection {
+            self.open_add_connection();
+        } else if logout {
+            self.logout(ctx, None);
         } else if close {
             self.show_settings = false;
         }
@@ -487,6 +527,319 @@ impl App {
         let modal = std::mem::replace(&mut self.modal, ModalState::None);
         match modal {
             ModalState::None => {}
+            ModalState::NewPlaylist {
+                mut name,
+                mut error,
+            } => {
+                let mut keep = true;
+                let mut close = false;
+                let mut action: Option<u8> = None;
+                let modal_frame = Frame::new()
+                    .fill(crate::widgets::CARD)
+                    .stroke(Stroke::new(1.0, BORDER_STRONG))
+                    .corner_radius(20)
+                    .inner_margin(Margin::same(22));
+                Modal::new(Id::new("new-playlist-dialog"))
+                    .frame(modal_frame)
+                    .show(ctx, |ui| {
+                        ui.set_width(440.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("New playlist").size(19.0).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                if widgets::icon_close(ui) {
+                                    close = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new("Name the playlist, then choose how to start it.")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Playlist name").size(12.0).color(MUTED));
+                        text_input(
+                            ui,
+                            Id::new("new-playlist-name"),
+                            &mut name,
+                            "New playlist",
+                            390.0,
+                            false,
+                        );
+                        if let Some(err) = &error {
+                            ui.label(RichText::new(err).size(12.0).color(DANGER));
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Start with").size(12.0).color(MUTED));
+                        if widgets::full_width_button(ui, "Start fresh", ButtonStyle::Primary, true)
+                            .clicked()
+                        {
+                            action = Some(0);
+                        }
+                        if widgets::full_width_button(ui, "Import queue", ButtonStyle::Ghost, true)
+                            .clicked()
+                        {
+                            action = Some(1);
+                        }
+                        if widgets::full_width_button(ui, "Import IDs", ButtonStyle::Ghost, true)
+                            .clicked()
+                        {
+                            action = Some(2);
+                        }
+                        if widgets::full_width_button(
+                            ui,
+                            "Import from YouTube playlist",
+                            ButtonStyle::Ghost,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            action = Some(3);
+                        }
+                        ui.add_space(2.0);
+                        if widgets::full_width_button(ui, "Cancel", ButtonStyle::Ghost, true)
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                if close {
+                    keep = false;
+                }
+                if let Some(action) = action {
+                    let requested = name.trim().to_string();
+                    let playlist_name = if requested.is_empty() {
+                        self.unique_playlist_name("New playlist")
+                    } else {
+                        requested.clone()
+                    };
+                    match action {
+                        0 => {
+                            let playlist = Playlist::new(playlist_name.clone(), Vec::new());
+                            let id = playlist.id.clone();
+                            self.playlists.playlists.push(playlist);
+                            self.playlists.save();
+                            self.selected_playlist = Some(id);
+                            self.playlist_search_results.clear();
+                            self.add_toast(
+                                format!("Created “{playlist_name}”"),
+                                ToastLevel::Success,
+                            );
+                            keep = false;
+                        }
+                        1 => {
+                            let state = self.state.clone();
+                            let songs: Vec<crate::config::PlaylistSong> = state
+                                .as_ref()
+                                .map(|state| {
+                                    state
+                                        .queue
+                                        .items
+                                        .iter()
+                                        .filter_map(|item| {
+                                            let id = item
+                                                .song
+                                                .song_id
+                                                .as_deref()
+                                                .filter(|id| !id.trim().is_empty())?;
+                                            Some(crate::config::PlaylistSong::new(
+                                                id,
+                                                item.song.title_or_unknown(),
+                                                item.song.artist_or_unknown(),
+                                                item.song.cover_url(),
+                                            ))
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if songs.is_empty() {
+                                error = Some(
+                                    "The queue is empty — start fresh or choose another import."
+                                        .to_string(),
+                                );
+                            } else {
+                                let count = songs.len();
+                                let playlist = Playlist::new(playlist_name.clone(), songs);
+                                let id = playlist.id.clone();
+                                self.playlists.playlists.push(playlist);
+                                self.playlists.save();
+                                self.selected_playlist = Some(id);
+                                self.playlist_search_results.clear();
+                                self.add_toast(
+                                    format!("Created “{playlist_name}” ({count} songs)"),
+                                    ToastLevel::Success,
+                                );
+                                keep = false;
+                            }
+                        }
+                        2 => {
+                            self.modal = ModalState::ImportIds {
+                                target: IdImportTarget::NewPlaylist,
+                                ids_text: String::new(),
+                                name: if requested.is_empty() {
+                                    "Imported playlist".to_string()
+                                } else {
+                                    requested
+                                },
+                                error: None,
+                            };
+                            keep = false;
+                        }
+                        3 => {
+                            self.modal = ModalState::ImportYoutube {
+                                url: String::new(),
+                                name: requested,
+                                error: None,
+                            };
+                            keep = false;
+                        }
+                        _ => {}
+                    }
+                }
+                if keep {
+                    self.modal = ModalState::NewPlaylist { name, error };
+                }
+            }
+            ModalState::AddFromPlaylist => {
+                let mut close = false;
+                let mut load_id: Option<String> = None;
+                let modal_frame = Frame::new()
+                    .fill(crate::widgets::CARD)
+                    .stroke(Stroke::new(1.0, BORDER_STRONG))
+                    .corner_radius(20)
+                    .inner_margin(Margin::same(22));
+                let playlists = self.playlists.playlists.clone();
+                Modal::new(Id::new("add-from-playlist-dialog"))
+                    .frame(modal_frame)
+                    .show(ctx, |ui| {
+                        ui.set_width(440.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Add from playlist").size(19.0).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                if widgets::icon_close(ui) {
+                                    close = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new("Choose a playlist to add to the end of the queue.")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        if playlists.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "No playlists yet. Create one in the Playlists tab first.",
+                                )
+                                .size(12.5)
+                                .color(MUTED),
+                            );
+                        } else {
+                            let list_height = (playlists.len() as f32 * 66.0).clamp(64.0, 330.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), list_height),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ScrollArea::vertical()
+                                        .id_salt("queue-add-playlist-list")
+                                        .max_height(list_height)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            for playlist in &playlists {
+                                                let row = Frame::new()
+                                                    .fill(Color32::from_rgba_unmultiplied_const(
+                                                        255, 255, 255, 6,
+                                                    ))
+                                                    .stroke(Stroke::new(1.0, BORDER))
+                                                    .corner_radius(14)
+                                                    .inner_margin(Margin::symmetric(8, 7))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.horizontal(|ui| {
+                                                            self.covers.draw(
+                                                                ui,
+                                                                &self.tx,
+                                                                ctx,
+                                                                playlist.cover_url().as_deref(),
+                                                                44.0,
+                                                                10,
+                                                            );
+                                                            ui.vertical(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(&playlist.name)
+                                                                        .size(13.5)
+                                                                        .strong(),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "{} song{}",
+                                                                        playlist.songs.len(),
+                                                                        if playlist.songs.len() == 1
+                                                                        {
+                                                                            ""
+                                                                        } else {
+                                                                            "s"
+                                                                        }
+                                                                    ))
+                                                                    .size(11.5)
+                                                                    .color(MUTED),
+                                                                );
+                                                            });
+                                                        });
+                                                    });
+                                                if row
+                                                    .response
+                                                    .interact(Sense::click())
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    load_id = Some(playlist.id.clone());
+                                                }
+                                                ui.add_space(3.0);
+                                            }
+                                        });
+                                },
+                            );
+                        }
+                        ui.add_space(4.0);
+                        if button(ui, "Close", ButtonStyle::Ghost, true).clicked() {
+                            close = true;
+                        }
+                    });
+                let selected_playlist = load_id.is_some();
+                if let Some(playlist_id) = load_id {
+                    if let Some(playlist) = self.playlists.find(&playlist_id).cloned() {
+                        let chain = playlist.id_chain();
+                        if chain.is_empty() {
+                            self.add_toast("This playlist has no video IDs.", ToastLevel::Info);
+                        } else {
+                            self.post_timeout(
+                                ctx,
+                                "/api/queue/import",
+                                Some(serde_json::json!({
+                                    "ids": chain,
+                                    "mode": "append",
+                                    "title": playlist.name
+                                })),
+                                crate::events::ApiTag::ImportQueue {
+                                    mode: "append".to_string(),
+                                    title: playlist.name.clone(),
+                                },
+                                Some(std::time::Duration::from_secs(300)),
+                            );
+                            self.add_toast(
+                                format!("Adding “{}” to the queue…", playlist.name),
+                                ToastLevel::Info,
+                            );
+                        }
+                    }
+                    close = true;
+                }
+                if !close && !selected_playlist {
+                    self.modal = ModalState::AddFromPlaylist;
+                }
+            }
             ModalState::AddToPlaylist {
                 song,
                 mut new_name,
@@ -582,17 +935,10 @@ impl App {
                         .map(|playlist| playlist.name.clone())
                         .unwrap_or_else(|| "playlist".to_string());
                     if let Some(playlist) = self.playlists.find_mut(&playlist_id) {
-                        if !playlist.songs.iter().any(|existing| existing.id == song.id) {
-                            playlist.songs.push(song.clone());
-                            self.playlists.save();
-                            self.add_toast(
-                                format!("Added to “{playlist_name}”"),
-                                ToastLevel::Success,
-                            );
-                        } else {
-                            self.add_toast("Already in that playlist.", ToastLevel::Info);
-                        }
+                        playlist.songs.push(song.clone());
                     }
+                    self.playlists.save();
+                    self.add_toast(format!("Added to “{playlist_name}”"), ToastLevel::Success);
                     keep = false;
                 } else if create_new {
                     let name = new_name.trim();
@@ -692,14 +1038,9 @@ impl App {
                         .find(&playlist_id)
                         .map(|playlist| playlist.name.clone())
                         .unwrap_or_else(|| "playlist".to_string());
-                    let mut added = 0usize;
+                    let added = songs.len();
                     if let Some(playlist) = self.playlists.find_mut(&playlist_id) {
-                        for song in &songs {
-                            if !playlist.songs.iter().any(|existing| existing.id == song.id) {
-                                playlist.songs.push(song.clone());
-                                added += 1;
-                            }
-                        }
+                        playlist.songs.extend(songs.iter().cloned());
                     }
                     self.playlists.save();
                     self.add_toast(
@@ -776,11 +1117,11 @@ impl App {
                             });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if button(ui, "Copy IDs", ButtonStyle::Primary, true).clicked() {
+                            if button(ui, "Copy", ButtonStyle::Primary, true).clicked() {
                                 ctx.copy_text(text.clone());
                                 self.add_toast("Copied ID chain", ToastLevel::Success);
                             }
-                            if button(ui, "Close", ButtonStyle::Ghost, true).clicked() {
+                            if button(ui, "Done", ButtonStyle::Ghost, true).clicked() {
                                 close = true;
                             }
                         });
@@ -811,7 +1152,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(if append {
-                                    "Add IDs to playlist"
+                                    "Import IDs into playlist"
                                 } else {
                                     "Import playlist IDs"
                                 })
@@ -910,7 +1251,11 @@ impl App {
                     };
                 }
             }
-            ModalState::ImportYoutube { mut url, mut error } => {
+            ModalState::ImportYoutube {
+                mut url,
+                mut name,
+                mut error,
+            } => {
                 let mut keep = true;
                 let mut close = false;
                 let mut submit = false;
@@ -937,6 +1282,16 @@ impl App {
                             )
                             .size(12.0)
                             .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Playlist name (optional)").size(12.0).color(MUTED));
+                        text_input(
+                            ui,
+                            Id::new("import-youtube-name"),
+                            &mut name,
+                            "Defaults to the YouTube playlist title",
+                            440.0,
+                            false,
                         );
                         ui.add_space(4.0);
                         ui.label(RichText::new("YouTube playlist URL").size(12.0).color(MUTED));
@@ -967,7 +1322,12 @@ impl App {
                     } else {
                         self.playlist_fetch_busy = true;
                         self.add_toast("Fetching YouTube playlist…", ToastLevel::Info);
-                        spawn_fetch_playlist(self.tx.clone(), ctx.clone(), url.clone());
+                        spawn_fetch_playlist(
+                            self.tx.clone(),
+                            ctx.clone(),
+                            url.clone(),
+                            name.clone(),
+                        );
                         keep = false;
                     }
                 }
@@ -975,7 +1335,7 @@ impl App {
                     keep = false;
                 }
                 if keep {
-                    self.modal = ModalState::ImportYoutube { url, error };
+                    self.modal = ModalState::ImportYoutube { url, name, error };
                 }
             }
         }
@@ -1054,5 +1414,9 @@ mod tests {
             vec!["dQw4w9WgXcQ"]
         );
         assert!(parse_id_chain("not-an-id,short").is_empty());
+        assert_eq!(
+            parse_id_chain("dQw4w9WgXcQ,oHg5SJYRHA0,dQw4w9WgXcQ"),
+            vec!["dQw4w9WgXcQ", "oHg5SJYRHA0", "dQw4w9WgXcQ"]
+        );
     }
 }

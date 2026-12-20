@@ -84,27 +84,10 @@ impl AppConfig {
     }
 }
 
-pub fn load_config() -> Option<AppConfig> {
-    let raw = fs::read_to_string(config_path()).ok()?;
-    let mut config: AppConfig = serde_json::from_str(&raw).ok()?;
-    if config.server_url.trim().is_empty() || config.token.trim().is_empty() {
-        return None;
-    }
-    if config.session_id.trim().is_empty() {
-        config.session_id = new_session_id();
-        let _ = save_config(&config);
-    }
-    Some(config)
-}
-
-pub fn save_config(config: &AppConfig) {
-    let path = config_path();
+fn write_private_json(path: &PathBuf, text: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let Ok(text) = serde_json::to_string_pretty(config) else {
-        return;
-    };
     let tmp = path.with_extension("json.tmp");
     if fs::write(&tmp, text).is_ok() {
         #[cfg(unix)]
@@ -112,12 +95,125 @@ pub fn save_config(config: &AppConfig) {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         }
-        let _ = fs::rename(&tmp, &path);
+        let _ = fs::rename(&tmp, path);
     }
 }
 
-pub fn clear_config() {
-    let _ = fs::remove_file(config_path());
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConnectionStore {
+    #[serde(default)]
+    pub connections: Vec<AppConfig>,
+    #[serde(default)]
+    pub active: Option<String>,
+}
+
+impl ConnectionStore {
+    pub fn load() -> Self {
+        let Ok(raw) = fs::read_to_string(config_path()) else {
+            return Self::default();
+        };
+        let value: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(_) => return Self::default(),
+        };
+        let is_store = value.get("connections").is_some();
+        let mut store = if is_store {
+            serde_json::from_value::<ConnectionStore>(value.clone()).unwrap_or_default()
+        } else if let Ok(config) = serde_json::from_value::<AppConfig>(value) {
+            let mut store = ConnectionStore::default();
+            if !config.server_url.trim().is_empty() && !config.token.trim().is_empty() {
+                store.active = Some(config.server_url.clone());
+                store.connections.push(config);
+            }
+            store
+        } else {
+            Self::default()
+        };
+        store.connections.retain(|config| {
+            !config.server_url.trim().is_empty() && !config.token.trim().is_empty()
+        });
+        let mut changed = false;
+        for config in &mut store.connections {
+            if config.session_id.trim().is_empty() {
+                config.session_id = new_session_id();
+                changed = true;
+            }
+        }
+        if store
+            .active
+            .as_ref()
+            .is_some_and(|active| !store.connections.iter().any(|c| &c.server_url == active))
+        {
+            store.active = store.connections.first().map(|c| c.server_url.clone());
+            changed = true;
+        }
+        if store.active.is_none() && !store.connections.is_empty() {
+            store.active = store.connections.first().map(|c| c.server_url.clone());
+            changed = true;
+        }
+        if changed || !is_store {
+            store.save();
+        }
+        store
+    }
+
+    pub fn save(&self) {
+        let Ok(text) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        write_private_json(&config_path(), &text);
+    }
+
+    pub fn active_config(&self) -> Option<AppConfig> {
+        let active = self.active.as_deref()?;
+        self.connections
+            .iter()
+            .find(|config| config.server_url == active)
+            .cloned()
+    }
+
+    pub fn upsert(&mut self, mut config: AppConfig) {
+        if config.session_id.trim().is_empty() {
+            config.session_id = new_session_id();
+        }
+        self.active = Some(config.server_url.clone());
+        if let Some(existing) = self
+            .connections
+            .iter_mut()
+            .find(|existing| existing.server_url == config.server_url)
+        {
+            *existing = config;
+        } else {
+            self.connections.push(config);
+        }
+        self.save();
+    }
+
+    pub fn set_active(&mut self, server_url: &str) -> bool {
+        if self
+            .connections
+            .iter()
+            .any(|config| config.server_url == server_url)
+        {
+            self.active = Some(server_url.to_string());
+            self.save();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove(&mut self, server_url: &str) {
+        self.connections
+            .retain(|config| config.server_url != server_url);
+        if self.active.as_deref() == Some(server_url) {
+            self.active = self
+                .connections
+                .first()
+                .map(|config| config.server_url.clone());
+        }
+        self.save();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

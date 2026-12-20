@@ -100,6 +100,7 @@ pub enum AppEvent {
         result: Result<Vec<SearchHit>, String>,
     },
     PlaylistFetchDone {
+        requested_name: String,
         result: Result<FetchedPlaylist, String>,
     },
     ResolveIdsDone {

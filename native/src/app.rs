@@ -13,9 +13,7 @@ use serde_json::Value;
 use crate::api::{
     ApiClient, ApiError, default_server_url, normalize_server_url, spawn_api, spawn_login, spawn_ws,
 };
-use crate::config::{
-    AppConfig, PlaylistSong, PlaylistStore, clear_config, load_config, save_config,
-};
+use crate::config::{AppConfig, ConnectionStore, PlaylistSong, PlaylistStore};
 use crate::covers::CoverCache;
 use crate::events::{
     ApiTag, AppEvent, MprisCommand, ResolveTarget, SearchHit, ToastLevel, WsStatus,
@@ -55,6 +53,11 @@ impl Tab {
 
 pub enum ModalState {
     None,
+    NewPlaylist {
+        name: String,
+        error: Option<String>,
+    },
+    AddFromPlaylist,
     AddToPlaylist {
         song: PlaylistSong,
         new_name: String,
@@ -76,6 +79,7 @@ pub enum ModalState {
     },
     ImportYoutube {
         url: String,
+        name: String,
         error: Option<String>,
     },
 }
@@ -96,6 +100,7 @@ pub struct Toast {
 pub struct App {
     pub(crate) tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
+    pub(crate) connections: ConnectionStore,
     pub(crate) config: Option<AppConfig>,
     pub(crate) api: Option<ApiClient>,
     ws_stop: Option<Arc<AtomicBool>>,
@@ -111,6 +116,8 @@ pub struct App {
     pub(crate) login_server: String,
     pub(crate) login_secret: String,
     pub(crate) login_show_server: bool,
+    pub(crate) login_view: bool,
+    pub(crate) login_is_add: bool,
     pub(crate) login_busy: bool,
     pub(crate) login_error: Option<String>,
     pub(crate) login_notice: Option<String>,
@@ -132,6 +139,11 @@ pub struct App {
 
     pub(crate) search_query: String,
     pub(crate) search_busy: bool,
+    pub(crate) search_results: Vec<SearchHit>,
+    pub(crate) search_request: u64,
+    pub(crate) search_seq: u64,
+    pub(crate) queue_add_busy: bool,
+    auto_zoom: f32,
 
     pub(crate) playlists: PlaylistStore,
     pub(crate) selected_playlist: Option<String>,
@@ -155,7 +167,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         widgets::setup_style(&cc.egui_ctx);
         let (tx, rx) = mpsc::channel();
-        let config = load_config();
+        let connections = ConnectionStore::load();
+        let config = connections.active_config();
         let pref_lyrics_enabled = config.as_ref().map(|c| c.lyrics_enabled).unwrap_or(true);
         let pref_lyrics_translation = config
             .as_ref()
@@ -176,6 +189,9 @@ impl App {
         let mut app = Self {
             tx,
             rx,
+            connections,
+            login_view: config.is_none(),
+            login_is_add: false,
             config,
             api: None,
             ws_stop: None,
@@ -207,6 +223,11 @@ impl App {
             queue_clear_confirm_until: None,
             search_query: String::new(),
             search_busy: false,
+            search_results: Vec::new(),
+            search_request: 0,
+            search_seq: 0,
+            queue_add_busy: false,
+            auto_zoom: 1.0,
             playlists,
             selected_playlist,
             playlist_search_query: String::new(),
@@ -350,12 +371,23 @@ impl App {
         }
     }
 
+    pub(crate) fn next_search_id(&mut self) -> u64 {
+        self.search_seq += 1;
+        self.search_seq
+    }
+
+    pub(crate) fn persist_active_config(&mut self) {
+        if let Some(config) = self.config.clone() {
+            self.connections.upsert(config);
+        }
+    }
+
     pub(crate) fn toggle_lyrics(&mut self, ctx: &Context, enabled: bool) {
         self.pref_lyrics_enabled = enabled;
         if let Some(config) = &mut self.config {
             config.lyrics_enabled = enabled;
-            save_config(config);
         }
+        self.persist_active_config();
         if let Some(state) = &mut self.state {
             state.lyrics.enabled = enabled;
             if !enabled {
@@ -377,8 +409,8 @@ impl App {
         self.pref_lyrics_translation = !self.pref_lyrics_translation;
         if let Some(config) = &mut self.config {
             config.lyrics_translation = self.pref_lyrics_translation;
-            save_config(config);
         }
+        self.persist_active_config();
         ctx.request_repaint();
     }
 
@@ -405,14 +437,81 @@ impl App {
         spawn_login(self.tx.clone(), ctx.clone(), server, secret);
     }
 
-    pub(crate) fn logout(&mut self, notice: Option<String>) {
+    fn activate_config(&mut self, ctx: &Context, config: AppConfig, announce: bool) {
+        self.pref_lyrics_enabled = config.lyrics_enabled;
+        self.pref_lyrics_translation = config.lyrics_translation;
+        self.api = Some(ApiClient::new(&config));
+        self.connections.set_active(&config.server_url);
+        self.config = Some(config.clone());
+        self.login_view = false;
+        self.login_is_add = false;
+        self.show_settings = false;
+        self.modal = ModalState::None;
+        self.state = None;
+        self.state_raw = None;
+        self.tab = Tab::Player;
+        self.queue_page = 0;
+        self.scrub_position = None;
+        self.search_results.clear();
+        self.search_busy = false;
+        self.queue_add_busy = false;
+        self.connect_ws(ctx);
+        if announce {
+            self.add_toast(
+                format!("Connected to {}", display_server_label(&config.server_url)),
+                ToastLevel::Info,
+            );
+        }
+    }
+
+    pub(crate) fn open_add_connection(&mut self) {
+        self.login_view = true;
+        self.login_is_add = true;
+        self.login_server = String::new();
+        self.login_secret.clear();
+        self.login_show_server = true;
+        self.login_busy = false;
+        self.login_error = None;
+        self.login_notice = None;
+        self.show_settings = false;
+    }
+
+    pub(crate) fn cancel_add_connection(&mut self) {
+        if self.login_is_add && self.config.is_some() {
+            self.login_view = false;
+            self.login_is_add = false;
+            self.login_error = None;
+            self.login_notice = None;
+            self.login_secret.clear();
+        }
+    }
+
+    pub(crate) fn switch_connection(&mut self, ctx: &Context, server_url: &str) {
+        if self
+            .config
+            .as_ref()
+            .is_some_and(|config| config.server_url == server_url)
+        {
+            return;
+        }
+        let Some(config) = self
+            .connections
+            .connections
+            .iter()
+            .find(|config| config.server_url == server_url)
+            .cloned()
+        else {
+            return;
+        };
+        self.activate_config(ctx, config, true);
+    }
+
+    pub(crate) fn logout(&mut self, ctx: &Context, notice: Option<String>) {
         if let Some(stop) = self.ws_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
         self.ws_generation += 1;
-        if let Some(config) = self.config.take() {
-            self.login_server = config.server_url;
-        }
+        let old_url = self.config.take().map(|config| config.server_url);
         self.api = None;
         self.state = None;
         self.state_raw = None;
@@ -422,9 +521,25 @@ impl App {
         self.login_secret.clear();
         self.login_busy = false;
         self.login_error = None;
-        self.login_notice = notice;
-        clear_config();
+        self.login_notice = None;
         self.search_busy = false;
+        self.queue_add_busy = false;
+        if let Some(url) = old_url.clone() {
+            self.connections.remove(&url);
+        }
+        if let Some(next) = self.connections.active_config() {
+            self.activate_config(ctx, next, false);
+            if let Some(notice) = notice {
+                self.add_toast(notice, ToastLevel::Error);
+            }
+        } else {
+            self.login_server = old_url
+                .filter(|url| !url.trim().is_empty())
+                .unwrap_or_else(default_server_url);
+            self.login_view = true;
+            self.login_is_add = false;
+            self.login_notice = notice;
+        }
     }
 
     fn handle_event(&mut self, ctx: &Context, event: AppEvent) {
@@ -441,26 +556,28 @@ impl App {
             }
             AppEvent::AuthExpired { generation } => {
                 if generation == self.ws_generation {
-                    self.logout(Some("Session expired. Sign in again.".to_string()));
+                    self.logout(ctx, Some("Session expired. Sign in again.".to_string()));
                 }
             }
             AppEvent::LoginDone { server_url, result } => {
                 self.login_busy = false;
                 match result {
                     Ok(token) => {
-                        let mut config = AppConfig::new(server_url, token);
+                        let mut config = self
+                            .connections
+                            .connections
+                            .iter()
+                            .find(|config| config.server_url == server_url)
+                            .cloned()
+                            .unwrap_or_else(|| AppConfig::new(server_url, token.clone()));
+                        config.token = token;
                         config.lyrics_enabled = self.pref_lyrics_enabled;
                         config.lyrics_translation = self.pref_lyrics_translation;
-                        save_config(&config);
-                        self.api = Some(ApiClient::new(&config));
-                        self.config = Some(config);
+                        self.connections.upsert(config.clone());
                         self.login_error = None;
                         self.login_notice = None;
                         self.login_secret.clear();
-                        self.state = None;
-                        self.state_raw = None;
-                        self.tab = Tab::Player;
-                        self.connect_ws(ctx);
+                        self.activate_config(ctx, config, false);
                     }
                     Err(error) => {
                         self.login_error = Some(error);
@@ -477,13 +594,24 @@ impl App {
                         Ok(hits) => self.playlist_search_results = hits,
                         Err(error) => self.add_toast(error, ToastLevel::Error),
                     }
+                } else if request_id == self.search_request {
+                    self.search_busy = false;
+                    match result {
+                        Ok(hits) => self.search_results = hits,
+                        Err(error) => self.add_toast(error, ToastLevel::Error),
+                    }
                 }
             }
-            AppEvent::PlaylistFetchDone { result } => {
+            AppEvent::PlaylistFetchDone {
+                requested_name,
+                result,
+            } => {
                 self.playlist_fetch_busy = false;
                 match result {
                     Ok(fetched) => {
-                        let name = if fetched.name.trim().is_empty() {
+                        let name = if !requested_name.trim().is_empty() {
+                            requested_name.trim().to_string()
+                        } else if fetched.name.trim().is_empty() {
                             "Imported playlist".to_string()
                         } else {
                             fetched.name.trim().to_string()
@@ -540,13 +668,8 @@ impl App {
                             self.add_toast("That playlist no longer exists.", ToastLevel::Error);
                             return;
                         };
-                        let mut added = 0usize;
-                        for song in songs {
-                            if !playlist.songs.iter().any(|existing| existing.id == song.id) {
-                                playlist.songs.push(song);
-                                added += 1;
-                            }
-                        }
+                        let added = songs.len();
+                        playlist.songs.extend(songs);
                         let name = playlist.name.clone();
                         self.playlists.save();
                         self.add_toast(
@@ -683,30 +806,27 @@ impl App {
 
     fn handle_api_done(&mut self, ctx: &Context, tag: ApiTag, result: Result<Value, ApiError>) {
         if tag_is_play(&tag) {
-            self.search_busy = false;
+            self.queue_add_busy = false;
         }
         match result {
             Ok(value) => match tag {
-                ApiTag::Play => {
-                    self.search_query.clear();
-                    match value.get("status").and_then(Value::as_str) {
-                        Some("playlist") => {
-                            let name = value
-                                .get("playlist_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Playlist");
-                            let count = value.get("count").and_then(Value::as_i64).unwrap_or(0);
-                            self.add_toast(
-                                format!("Queued playlist “{name}” ({count} songs)"),
-                                ToastLevel::Success,
-                            );
-                        }
-                        Some("queued") => {
-                            self.add_toast("Added to queue", ToastLevel::Success);
-                        }
-                        _ => {}
+                ApiTag::Play => match value.get("status").and_then(Value::as_str) {
+                    Some("playlist") => {
+                        let name = value
+                            .get("playlist_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Playlist");
+                        let count = value.get("count").and_then(Value::as_i64).unwrap_or(0);
+                        self.add_toast(
+                            format!("Queued playlist “{name}” ({count} songs)"),
+                            ToastLevel::Success,
+                        );
                     }
-                }
+                    Some("queued") => {
+                        self.add_toast("Added to queue", ToastLevel::Success);
+                    }
+                    _ => {}
+                },
                 ApiTag::ExportQueue => {
                     let ids = value
                         .get("ids")
@@ -750,7 +870,7 @@ impl App {
             },
             Err(error) => {
                 if error.is_unauthorized() {
-                    self.logout(Some("Session expired. Sign in again.".to_string()));
+                    self.logout(ctx, Some("Session expired. Sign in again.".to_string()));
                 } else {
                     self.add_toast(error.message, ToastLevel::Error);
                 }
@@ -792,13 +912,17 @@ impl App {
                 self.state_raw = Some(merged.clone());
                 match serde_json::from_value::<State>(merged) {
                     Ok(state) => {
+                        let server_enabled = state.lyrics.enabled;
+                        let mut changed = false;
                         if let Some(config) = &mut self.config {
-                            let server_enabled = state.lyrics.enabled;
                             if config.lyrics_enabled != server_enabled {
                                 config.lyrics_enabled = server_enabled;
-                                self.pref_lyrics_enabled = server_enabled;
-                                save_config(config);
+                                changed = true;
                             }
+                        }
+                        if changed {
+                            self.pref_lyrics_enabled = server_enabled;
+                            self.persist_active_config();
                         }
                         self.state = Some(state);
                     }
@@ -903,6 +1027,30 @@ impl App {
             .as_ref()
             .and_then(|s| s.user.as_ref())
             .and_then(|u| u.display_name.clone());
+        let connections = self.connections.connections.clone();
+        let active_url = self
+            .config
+            .as_ref()
+            .map(|config| config.server_url.clone())
+            .unwrap_or_default();
+        let mut switch_server: Option<String> = None;
+        let mut add_connection = false;
+        let show_topnav = width >= 768.0;
+        let show_server_combo = width >= 1040.0;
+        let tabs = [Tab::Player, Tab::Queue, Tab::Search, Tab::Playlists];
+        let badge_for = |tab: Tab| {
+            if tab == Tab::Queue && total > 0 {
+                Some(total)
+            } else {
+                None
+            }
+        };
+        let nav_total: f32 = tabs
+            .iter()
+            .map(|tab| widgets::nav_button_width(ui, tab.label(), badge_for(*tab)))
+            .sum::<f32>()
+            + 27.0;
+
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 9.0;
             widgets::logo_mark(ui, 30.0);
@@ -912,14 +1060,13 @@ impl App {
                     .strong()
                     .color(TEXT),
             );
-            if width >= 768.0 {
-                ui.add_space(14.0);
-                for tab in [Tab::Player, Tab::Queue, Tab::Search, Tab::Playlists] {
-                    let badge = if tab == Tab::Queue && total > 0 {
-                        Some(total)
-                    } else {
-                        None
-                    };
+            if show_topnav {
+                let used_left = (ui.cursor().left() - ui.max_rect().left()).max(0.0);
+                let right_estimate = if show_server_combo { 310.0 } else { 110.0 };
+                let remaining = (width - used_left - right_estimate - nav_total).max(0.0);
+                ui.add_space((remaining * 0.5).max(12.0));
+                for tab in tabs {
+                    let badge = badge_for(tab);
                     if widgets::nav_button(ui, tab.icon(), tab.label(), self.tab == tab, badge)
                         .clicked()
                     {
@@ -953,8 +1100,37 @@ impl App {
                 }
                 ui.add_space(4.0);
                 self.draw_connection_pill(ui, width >= 768.0);
+                if show_server_combo {
+                    ui.add_space(4.0);
+                    let label = display_server_label(&active_url);
+                    egui::ComboBox::from_id_salt("server-dropdown")
+                        .width(155.0)
+                        .selected_text(RichText::new(label).size(11.5).color(crate::widgets::MUTED))
+                        .show_ui(ui, |ui| {
+                            for connection in &connections {
+                                let text = display_server_label(&connection.server_url);
+                                if ui
+                                    .selectable_label(connection.server_url == active_url, text)
+                                    .clicked()
+                                {
+                                    switch_server = Some(connection.server_url.clone());
+                                }
+                            }
+                            if !connections.is_empty() {
+                                ui.separator();
+                            }
+                            if ui.selectable_label(false, "Add new connection…").clicked() {
+                                add_connection = true;
+                            }
+                        });
+                }
             });
         });
+        if let Some(server_url) = switch_server {
+            self.switch_connection(ctx, &server_url);
+        } else if add_connection {
+            self.open_add_connection();
+        }
     }
 
     fn draw_connection_pill(&self, ui: &mut Ui, show_label: bool) {
@@ -1003,6 +1179,21 @@ impl App {
         }
     }
 
+    fn apply_auto_scale(&mut self, ctx: &Context) {
+        let zoom = ctx.zoom_factor();
+        let size = ctx.content_rect().size();
+        let base_width = size.x * zoom;
+        let base_height = size.y * zoom;
+        let desired = (base_width / 1180.0)
+            .min(base_height / 820.0)
+            .clamp(1.0, 1.6);
+        if (desired - zoom).abs() > 0.025 {
+            ctx.set_zoom_factor(desired);
+            ctx.request_repaint();
+        }
+        self.auto_zoom = desired;
+    }
+
     fn update_repaint(&self, ctx: &Context) {
         let playing = self
             .state
@@ -1027,6 +1218,7 @@ impl App {
             || self.playlist_fetch_busy
             || self.import_ids_busy
             || self.search_busy
+            || self.queue_add_busy
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
@@ -1060,6 +1252,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.apply_auto_scale(&ctx);
         self.poll_events(&ctx);
         let now = Instant::now();
         self.toasts.retain(|toast| toast.expires_at > now);
@@ -1075,7 +1268,7 @@ impl eframe::App for App {
         }
         self.maybe_sync_lyrics();
 
-        if self.config.is_none() || self.api.is_none() {
+        if self.login_view || self.config.is_none() || self.api.is_none() {
             self.update_mpris();
             self.draw_login(ui);
             self.draw_toasts(&ctx);
@@ -1162,29 +1355,23 @@ impl eframe::App for App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {
-                let rect = ui.max_rect();
-                let painter = ui.painter();
-                let accent_glow = Color32::from_rgba_unmultiplied_const(88, 101, 242, 18);
-                painter.circle_filled(
-                    egui::pos2(rect.left() + 120.0, rect.top() - 40.0),
-                    520.0,
-                    accent_glow,
-                );
-                painter.circle_filled(
-                    egui::pos2(rect.right() - 120.0, rect.top() - 60.0),
-                    430.0,
-                    Color32::from_rgba_unmultiplied_const(124, 134, 255, 14),
-                );
+                widgets::paint_app_background(ui);
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let avail = ui.available_width();
-                        let content_width = avail.min(1280.0);
-                        let pad = ((avail - content_width) * 0.5).max(14.0);
+                        let max_content = match self.tab {
+                            Tab::Player => 1280.0,
+                            Tab::Queue => 1080.0,
+                            Tab::Search => 860.0,
+                            Tab::Playlists => 1120.0,
+                        };
+                        let content_width = ((avail - 28.0).max(0.0)).min(max_content);
+                        let side = ((avail - content_width) * 0.5).max(0.0);
                         ui.horizontal(|ui| {
-                            ui.add_space(pad);
+                            ui.add_space(side);
                             ui.allocate_ui_with_layout(
-                                vec2((avail - pad * 2.0).max(280.0), 0.0),
+                                vec2(content_width, 0.0),
                                 Layout::top_down(Align::Min),
                                 |ui| {
                                     ui.add_space(18.0);
@@ -1207,4 +1394,13 @@ impl eframe::App for App {
         self.draw_toasts(&ctx);
         self.update_repaint(&ctx);
     }
+}
+
+pub(crate) fn display_server_label(server_url: &str) -> String {
+    let trimmed = server_url.trim();
+    let stripped = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    stripped.trim_end_matches('/').to_string()
 }

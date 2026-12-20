@@ -10,11 +10,18 @@ use crate::app::{App, IdImportTarget, ModalState};
 use crate::config::{Playlist, PlaylistSong};
 use crate::events::{ApiTag, ToastLevel};
 use crate::models::format_time;
-use crate::widgets::{self, BORDER, ButtonStyle, Icon, MUTED, MUTED_2, TEXT, button, text_input};
+use crate::widgets::{
+    self, ACCENT_LIGHT, BORDER, ButtonStyle, Icon, MUTED, MUTED_2, TEXT, button, text_input,
+};
 use crate::ytdlp;
 
+#[derive(Clone, Copy)]
+struct PlaylistDrag {
+    index: usize,
+}
+
 impl App {
-    fn unique_playlist_name(&self, base: &str) -> String {
+    pub(crate) fn unique_playlist_name(&self, base: &str) -> String {
         if !self
             .playlists
             .playlists
@@ -96,39 +103,33 @@ impl App {
                 });
             });
             ui.add_space(4.0);
-            if button(ui, "+ New playlist", ButtonStyle::Primary, true).clicked() {
-                let name = self.unique_playlist_name("New playlist");
-                let playlist = Playlist::new(name, Vec::new());
-                let id = playlist.id.clone();
-                self.playlists.playlists.push(playlist);
-                self.playlists.save();
-                self.selected_playlist = Some(id);
-                self.playlist_search_results.clear();
+            if widgets::full_width_button(ui, "+ New playlist", ButtonStyle::Primary, true)
+                .clicked()
+            {
+                self.modal = ModalState::NewPlaylist {
+                    name: String::new(),
+                    error: None,
+                };
                 self.playlist_delete_confirm_until = None;
             }
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                let half = ((ui.available_width() - 8.0) * 0.5).max(80.0);
-                ui.allocate_ui_with_layout(vec2(half, 0.0), Layout::top_down(Align::Min), |ui| {
-                    if button(ui, "Import IDs", ButtonStyle::Ghost, true).clicked() {
-                        self.modal = ModalState::ImportIds {
-                            target: IdImportTarget::NewPlaylist,
-                            ids_text: String::new(),
-                            name: String::new(),
-                            error: None,
-                        };
-                    }
-                });
-                ui.add_space(6.0);
-                ui.allocate_ui_with_layout(vec2(half, 0.0), Layout::top_down(Align::Min), |ui| {
-                    if button(ui, "Import YouTube", ButtonStyle::Ghost, true).clicked() {
-                        self.modal = ModalState::ImportYoutube {
-                            url: String::new(),
-                            error: None,
-                        };
-                    }
-                });
-            });
+            if widgets::full_width_button(ui, "Import IDs", ButtonStyle::Ghost, true).clicked() {
+                self.modal = ModalState::ImportIds {
+                    target: IdImportTarget::NewPlaylist,
+                    ids_text: String::new(),
+                    name: String::new(),
+                    error: None,
+                };
+            }
+            ui.add_space(2.0);
+            if widgets::full_width_button(ui, "Import YouTube", ButtonStyle::Ghost, true).clicked()
+            {
+                self.modal = ModalState::ImportYoutube {
+                    url: String::new(),
+                    name: String::new(),
+                    error: None,
+                };
+            }
             if self.playlist_fetch_busy || self.import_ids_busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -382,7 +383,7 @@ impl App {
                                 };
                             }
                         }
-                        if button(ui, "Add IDs", ButtonStyle::Ghost, true).clicked() {
+                        if button(ui, "Import IDs", ButtonStyle::Ghost, true).clicked() {
                             self.modal = ModalState::ImportIds {
                                 target: IdImportTarget::AppendToPlaylist(playlist.id.clone()),
                                 ids_text: String::new(),
@@ -424,7 +425,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if let Some(state) = &state {
                     if !state.queue.items.is_empty() {
-                        if button(ui, "Add entire queue", ButtonStyle::Ghost, true).clicked() {
+                        if button(ui, "Import queue into playlist", ButtonStyle::Ghost, true)
+                            .clicked()
+                        {
                             let mut added = 0usize;
                             for item in &state.queue.items {
                                 let Some(id) =
@@ -432,15 +435,13 @@ impl App {
                                 else {
                                     continue;
                                 };
-                                if !playlist.songs.iter().any(|song| song.id == id) {
-                                    playlist.songs.push(PlaylistSong::new(
-                                        id,
-                                        item.song.title_or_unknown(),
-                                        item.song.artist_or_unknown(),
-                                        item.song.cover_url(),
-                                    ));
-                                    added += 1;
-                                }
+                                playlist.songs.push(PlaylistSong::new(
+                                    id,
+                                    item.song.title_or_unknown(),
+                                    item.song.artist_or_unknown(),
+                                    item.song.cover_url(),
+                                ));
+                                added += 1;
                             }
                             if added > 0 {
                                 changed = true;
@@ -450,7 +451,7 @@ impl App {
                                 );
                             } else {
                                 self.add_toast(
-                                    "The queue songs are already in this playlist.",
+                                    "The queue has no video IDs to import.",
                                     ToastLevel::Info,
                                 );
                             }
@@ -460,18 +461,14 @@ impl App {
                         let can_save = song.song_id.as_deref().is_some_and(|id| !id.is_empty());
                         if button(ui, "Add now playing", ButtonStyle::Ghost, can_save).clicked() {
                             if let Some(id) = song.song_id.as_deref() {
-                                if !playlist.songs.iter().any(|existing| existing.id == id) {
-                                    playlist.songs.push(PlaylistSong::new(
-                                        id,
-                                        song.title_or_unknown(),
-                                        song.artist_or_unknown(),
-                                        song.cover_url(),
-                                    ));
-                                    changed = true;
-                                    self.add_toast("Added now playing", ToastLevel::Success);
-                                } else {
-                                    self.add_toast("Already in this playlist.", ToastLevel::Info);
-                                }
+                                playlist.songs.push(PlaylistSong::new(
+                                    id,
+                                    song.title_or_unknown(),
+                                    song.artist_or_unknown(),
+                                    song.cover_url(),
+                                ));
+                                changed = true;
+                                self.add_toast("Added now playing", ToastLevel::Success);
                             }
                         }
                     }
@@ -483,6 +480,7 @@ impl App {
 
             let mut remove_index: Option<usize> = None;
             let mut move_request: Option<(usize, usize)> = None;
+            let mut queue_song: Option<PlaylistSong> = None;
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("Songs ({})", playlist.songs.len()))
@@ -491,9 +489,11 @@ impl App {
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new("Cover art comes from the first song.")
-                            .size(11.0)
-                            .color(MUTED_2),
+                        RichText::new(
+                            "Drag the dots to reorder · cover art comes from the first song.",
+                        )
+                        .size(11.0)
+                        .color(MUTED_2),
                     );
                 });
             });
@@ -501,7 +501,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(
-                        "This playlist is empty. Search with yt-dlp below, add IDs, import a YouTube playlist, or save songs/queue from the Queue tab.",
+                        "This playlist is empty. Search with yt-dlp below, import IDs, import a YouTube playlist, or save songs/queue from the Queue tab.",
                     )
                     .size(12.0)
                     .color(MUTED),
@@ -520,7 +520,7 @@ impl App {
                             .show(ui, |ui| {
                                 let len = playlist.songs.len();
                                 for (index, song) in playlist.songs.iter().enumerate() {
-                                    Frame::new()
+                                    let row = Frame::new()
                                         .fill(Color32::from_rgba_unmultiplied_const(
                                             255, 255, 255, 5,
                                         ))
@@ -530,6 +530,26 @@ impl App {
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
+                                                ui.dnd_drag_source(
+                                                    Id::new((
+                                                        "playlist-drag",
+                                                        playlist.id.as_str(),
+                                                        index,
+                                                    )),
+                                                    PlaylistDrag { index },
+                                                    |ui| {
+                                                        let (rect, _) = ui.allocate_exact_size(
+                                                            vec2(18.0, 38.0),
+                                                            Sense::hover(),
+                                                        );
+                                                        widgets::paint_icon(
+                                                            ui.painter(),
+                                                            rect,
+                                                            Icon::Drag,
+                                                            MUTED_2,
+                                                        );
+                                                    },
+                                                );
                                                 self.covers.draw(
                                                     ui,
                                                     &self.tx,
@@ -601,15 +621,66 @@ impl App {
                                                         {
                                                             move_request = Some((index, index - 1));
                                                         }
+                                                        if widgets::icon_button(
+                                                            ui,
+                                                            Icon::Plus,
+                                                            30.0,
+                                                            !song.id.trim().is_empty(),
+                                                            false,
+                                                        )
+                                                        .on_hover_text("Add this song to the queue")
+                                                        .clicked()
+                                                        {
+                                                            queue_song = Some(song.clone());
+                                                        }
                                                     },
                                                 );
                                             });
                                         });
+                                    let row_rect = row.response.rect;
+                                    let row_response = row.response;
+                                    if row_response.dnd_hover_payload::<PlaylistDrag>().is_some() {
+                                        ui.painter().rect_stroke(
+                                            row_rect.shrink(1.0),
+                                            egui::CornerRadius::same(12),
+                                            Stroke::new(1.5, ACCENT_LIGHT),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if let Some(payload) =
+                                        row_response.dnd_release_payload::<PlaylistDrag>()
+                                    {
+                                        if payload.index != index {
+                                            move_request = Some((payload.index, index));
+                                        }
+                                    }
                                     ui.add_space(2.0);
                                 }
                             });
                     },
                 );
+            }
+            if let Some(song) = queue_song {
+                if song.id.trim().is_empty() {
+                    self.add_toast("That song has no YouTube ID.", ToastLevel::Info);
+                } else {
+                    let title = song.display_title().to_string();
+                    self.post_timeout(
+                        ctx,
+                        "/api/queue/import",
+                        Some(serde_json::json!({
+                            "ids": song.id,
+                            "mode": "append",
+                            "title": title
+                        })),
+                        ApiTag::ImportQueue {
+                            mode: "append".to_string(),
+                            title,
+                        },
+                        Some(Duration::from_secs(300)),
+                    );
+                    self.add_toast("Adding song to the queue…", ToastLevel::Info);
+                }
             }
             if let Some(index) = remove_index {
                 if index < playlist.songs.len() {
@@ -618,8 +689,9 @@ impl App {
                 }
             }
             if let Some((from, to)) = move_request {
-                if from < playlist.songs.len() && to < playlist.songs.len() {
-                    playlist.songs.swap(from, to);
+                if from < playlist.songs.len() && to < playlist.songs.len() && from != to {
+                    let song = playlist.songs.remove(from);
+                    playlist.songs.insert(to, song);
                     changed = true;
                 }
             }
@@ -646,6 +718,7 @@ impl App {
             let mut submit_search = false;
             ui.horizontal(|ui| {
                 let input_width = (ui.available_width() - 110.0).max(140.0);
+                let before = self.playlist_search_query.clone();
                 let input = text_input(
                     ui,
                     Id::new("playlist-search-input"),
@@ -654,6 +727,11 @@ impl App {
                     input_width,
                     false,
                 );
+                if self.playlist_search_query != before {
+                    self.playlist_search_results.clear();
+                    self.playlist_search_request = 0;
+                    self.playlist_search_busy = false;
+                }
                 if input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit_search = true;
                 }
@@ -675,8 +753,8 @@ impl App {
             if submit_search && !self.playlist_search_busy {
                 let query = self.playlist_search_query.trim().to_string();
                 if !query.is_empty() {
-                    self.playlist_search_request += 1;
-                    let request_id = self.playlist_search_request;
+                    let request_id = self.next_search_id();
+                    self.playlist_search_request = request_id;
                     self.playlist_search_busy = true;
                     self.playlist_search_results.clear();
                     ytdlp::spawn_search(self.tx.clone(), ctx.clone(), request_id, query);
@@ -781,14 +859,10 @@ impl App {
                     },
                 );
                 if let Some(song) = add_song {
-                    if playlist.songs.iter().any(|existing| existing.id == song.id) {
-                        self.add_toast("That song is already in this playlist.", ToastLevel::Info);
-                    } else {
-                        let title = song.title.clone();
-                        playlist.songs.push(song);
-                        changed = true;
-                        self.add_toast(format!("Added “{title}”"), ToastLevel::Success);
-                    }
+                    let title = song.title.clone();
+                    playlist.songs.push(song);
+                    changed = true;
+                    self.add_toast(format!("Added “{title}”"), ToastLevel::Success);
                 }
             }
             ui.add_space(4.0);

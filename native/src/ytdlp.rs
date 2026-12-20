@@ -230,10 +230,18 @@ pub fn spawn_search(tx: Sender<AppEvent>, ctx: Context, request_id: u64, query: 
     });
 }
 
-pub fn spawn_fetch_playlist(tx: Sender<AppEvent>, ctx: Context, url: String) {
+pub fn spawn_fetch_playlist(
+    tx: Sender<AppEvent>,
+    ctx: Context,
+    url: String,
+    requested_name: String,
+) {
     std::thread::spawn(move || {
         let result = fetch_playlist(&url);
-        let _ = tx.send(AppEvent::PlaylistFetchDone { result });
+        let _ = tx.send(AppEvent::PlaylistFetchDone {
+            requested_name,
+            result,
+        });
         ctx.request_repaint();
     });
 }

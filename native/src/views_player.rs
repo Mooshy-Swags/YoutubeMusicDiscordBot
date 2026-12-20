@@ -467,6 +467,17 @@ impl App {
                     let row_rect = row.response.rect;
                     let row_response = row.response.interact(Sense::click());
                     if row_response.hovered() && can_seek {
+                        ui.painter().rect_filled(
+                            row_rect,
+                            egui::CornerRadius::same(12),
+                            Color32::from_white_alpha(10),
+                        );
+                        ui.painter().rect_stroke(
+                            row_rect.shrink(0.5),
+                            egui::CornerRadius::same(12),
+                            Stroke::new(1.0, Color32::from_white_alpha(36)),
+                            egui::StrokeKind::Inside,
+                        );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if can_seek && row_response.clicked() {
@@ -561,46 +572,28 @@ fn draw_song_meta(
         );
     }
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if let Some(song_id) = song.song_id.as_deref().filter(|id| !id.is_empty()) {
-            let response = ui
-                .horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    widgets::paint_icon(ui.painter(), rect, Icon::Youtube, MUTED);
-                    ui.label(RichText::new("Open on YouTube").size(12.5).color(MUTED));
-                })
-                .response
-                .interact(Sense::click());
-            if response.hovered() {
-                ctx.set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if response.clicked() {
+            if widgets::labeled_icon_button(ui, Icon::Youtube, "Open on YouTube", false, true)
+                .clicked()
+            {
                 ctx.open_url(egui::OpenUrl::new_tab(format!(
                     "https://www.youtube.com/watch?v={song_id}"
                 )));
             }
-            ui.add_space(4.0);
-            if let Some(song_id) = Some(song_id.to_string()) {
-                let save_clicked = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Save to playlist").size(12.0).color(MUTED),
-                        )
-                        .frame(false),
-                    )
-                    .clicked();
-                if save_clicked {
-                    *modal = ModalState::AddToPlaylist {
-                        song: PlaylistSong::new(
-                            song_id,
-                            song.title_or_unknown(),
-                            song.artist_or_unknown(),
-                            song.cover_url(),
-                        ),
-                        new_name: String::new(),
-                        error: None,
-                    };
-                }
+            if widgets::labeled_icon_button(ui, Icon::Save, "Save to playlist", false, true)
+                .clicked()
+            {
+                *modal = ModalState::AddToPlaylist {
+                    song: PlaylistSong::new(
+                        song_id,
+                        song.title_or_unknown(),
+                        song.artist_or_unknown(),
+                        song.cover_url(),
+                    ),
+                    new_name: String::new(),
+                    error: None,
+                };
             }
         }
     });

@@ -50,23 +50,31 @@ pub fn start(app_tx: Sender<AppEvent>, ctx: Context) -> AsyncSender<MprisState> 
     update_tx
 }
 
+async fn build_mpris_player(suffix: &str) -> zbus::Result<Player> {
+    Player::builder(suffix)
+        .identity("Discord Music Remote")
+        .desktop_entry("discord-music-remote")
+        .can_quit(true)
+        .can_raise(true)
+        .can_control(true)
+        .supported_uri_schemes(Vec::<String>::new())
+        .supported_mime_types(Vec::<String>::new())
+        .build()
+        .await
+}
+
 fn run_service(
     app_tx: Sender<AppEvent>,
     ctx: Context,
     update_rx: Receiver<MprisState>,
 ) -> Result<(), String> {
     zbus::block_on(async move {
-        let player = Player::builder("discordmusicremote")
-            .identity("Discord Music Remote")
-            .desktop_entry("discord-music-remote")
-            .can_quit(true)
-            .can_raise(true)
-            .can_control(true)
-            .supported_uri_schemes(Vec::<String>::new())
-            .supported_mime_types(Vec::<String>::new())
-            .build()
-            .await
-            .map_err(|err| err.to_string())?;
+        let player = match build_mpris_player("discordmusicremote").await {
+            Ok(player) => player,
+            Err(_) => build_mpris_player("discordmusicremote.native")
+                .await
+                .map_err(|err| err.to_string())?,
+        };
 
         let tx = app_tx.clone();
         let repaint_ctx = ctx.clone();
