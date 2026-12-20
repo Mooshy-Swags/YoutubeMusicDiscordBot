@@ -364,6 +364,7 @@ def _action_routes():
         "/api/queue/clear": lambda request, bot, body: actions.queue_clear(bot),
         "/api/queue/export": lambda request, bot, body: actions.export_queue(),
         "/api/queue/import": queue_import,
+        "/api/downloads/interject": lambda request, bot, body: actions.interject_downloads(bot),
     }
 
 

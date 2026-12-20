@@ -528,6 +528,7 @@ pub enum Icon {
     Drag,
     User,
     Check,
+    Eye,
 }
 
 fn pt(rect: Rect, x: f32, y: f32) -> Pos2 {
@@ -831,6 +832,22 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Plus => {
             line(painter, rect, 0.5, 0.22, 0.5, 0.78, stroke);
             line(painter, rect, 0.22, 0.5, 0.78, 0.5, stroke);
+        }
+        Icon::Eye => {
+            let icon_stroke = Stroke::new((rect.width() * 0.075).clamp(1.3, 2.4), color);
+            let center = rect.center();
+            let rx = rect.width() * 0.36;
+            let ry = rect.height() * 0.23;
+            let mut points = Vec::with_capacity(33);
+            for i in 0..=32 {
+                let angle = std::f32::consts::TAU * (i as f32 / 32.0);
+                points.push(pos2(
+                    center.x + rx * angle.cos(),
+                    center.y + ry * angle.sin(),
+                ));
+            }
+            painter.add(Shape::line(points, icon_stroke));
+            painter.circle_filled(center, rect.width() * 0.105, color);
         }
         Icon::Close => {
             line(painter, rect, 0.26, 0.26, 0.74, 0.74, stroke);

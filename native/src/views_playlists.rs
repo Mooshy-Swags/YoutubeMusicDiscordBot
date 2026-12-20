@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::app::{
-    App, IdImportTarget, ModalState, PlaylistOrderDragState, PlaylistSongDragState,
+    App, IdImportTarget, ModalState, PlaylistOrderDragState, PlaylistSongDragState, ToastAction,
 };
 use crate::config::{Playlist, PlaylistSong};
 use crate::events::ToastLevel;
@@ -405,6 +405,7 @@ impl App {
         let width = ui.available_width();
         let state = self.state.clone();
         let mut ghost_song: Option<PlaylistSong> = None;
+        let mut removed_song: Option<(usize, PlaylistSong)> = None;
 
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width().max(280.0).min(width));
@@ -426,32 +427,20 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 4.0).max(160.0));
                     widgets::eyebrow(ui, "Playlist");
-                    if playlist.imported {
-                        ui.add_space(1.0);
-                        ui.label(
-                            RichText::new(&playlist.name)
-                                .size(16.0)
-                                .strong()
-                                .variation("wght", 700.0)
-                                .color(TEXT),
-                        );
-                        ui.add_space(3.0);
-                    } else {
-                        let mut name = playlist.name.clone();
-                        let response = text_input(
-                            ui,
-                            Id::new(("playlist-name", &playlist.id)),
-                            &mut name,
-                            "Playlist name",
-                            (ui.available_width() - 30.0).max(120.0),
-                            false,
-                        );
-                        if name != playlist.name {
-                            playlist.name = name;
-                            changed = true;
-                        }
-                        let _ = response;
+                    let mut name = playlist.name.clone();
+                    let response = text_input(
+                        ui,
+                        Id::new(("playlist-name", &playlist.id)),
+                        &mut name,
+                        "Playlist name",
+                        (ui.available_width() - 30.0).max(120.0),
+                        false,
+                    );
+                    if name != playlist.name {
+                        playlist.name = name;
+                        changed = true;
                     }
+                    let _ = response;
                     ui.label(
                         RichText::new(format!(
                             "{} song{} · local playlist",
@@ -634,7 +623,7 @@ impl App {
             } else {
                 let fixed_height = !self.page_scroll;
                 let max_songs_height = if fixed_height {
-                    (ui.available_height() - 4.0).max(110.0)
+                    (ui.available_height() - 13.0).max(110.0)
                 } else {
                     330.0
                 };
@@ -853,7 +842,8 @@ impl App {
             }
             if let Some(index) = remove_index {
                 if index < playlist.songs.len() {
-                    playlist.songs.remove(index);
+                    let song = playlist.songs.remove(index);
+                    removed_song = Some((index, song));
                     changed = true;
                 }
             }
@@ -900,6 +890,26 @@ impl App {
                 *existing = playlist;
             }
             self.playlists.save();
+        }
+        if let Some((index, song)) = removed_song {
+            let title = song.display_title().to_string();
+            let playlist_name = self
+                .playlists
+                .find(&selected_id)
+                .map(|item| item.name.clone())
+                .unwrap_or_else(|| "playlist".to_string());
+            let duration =
+                std::time::Duration::from_secs_f32(self.undo_toast_seconds.max(1.0));
+            self.add_toast_with_action(
+                format!("Removed “{title}” from “{playlist_name}”"),
+                ToastLevel::Info,
+                duration,
+                Some(ToastAction::UndoPlaylistRemove {
+                    playlist_id: selected_id.clone(),
+                    index,
+                    song,
+                }),
+            );
         }
     }
 }

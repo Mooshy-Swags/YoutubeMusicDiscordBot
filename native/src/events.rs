@@ -49,6 +49,7 @@ pub enum ApiTag {
     Play,
     ExportQueue,
     ImportQueue { mode: String, title: String },
+    InterjectDownloads,
     ToastOnSuccess(String),
     Silent,
 }

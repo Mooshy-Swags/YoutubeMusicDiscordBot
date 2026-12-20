@@ -267,6 +267,28 @@ impl App {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if lyrics.status == "ready" && has_song {
+                            let follow_response = widgets::icon_button(
+                                ui,
+                                Icon::Eye,
+                                36.0,
+                                true,
+                                self.lyrics_follow,
+                            )
+                            .on_hover_text(if self.lyrics_follow {
+                                "Following current lyric line"
+                            } else {
+                                "Follow current lyric line"
+                            });
+                            if follow_response.clicked() {
+                                self.lyrics_follow = !self.lyrics_follow;
+                                if self.lyrics_follow {
+                                    self.lyrics_auto_scroll = true;
+                                    self.lyrics_resume_at = None;
+                                    self.lyrics_last_active = -2;
+                                    self.lyrics_scroll_pending = true;
+                                }
+                                ctx.request_repaint();
+                            }
                             if widgets::labeled_icon_button(
                                 ui,
                                 Icon::Translate,
@@ -411,12 +433,26 @@ impl App {
             }
         }
         let mut scroll_target: Option<usize> = None;
-        if self.lyrics_auto_scroll
+        let manual_jump = self.lyrics_scroll_pending;
+        let jump_to_first = self.lyrics_scroll_to_first;
+        if manual_jump {
+            self.lyrics_scroll_pending = false;
+            self.lyrics_last_active = active_index;
+            scroll_target = Some(if active_index >= 0 {
+                active_index as usize
+            } else {
+                0
+            });
+        } else if jump_to_first && !lines.is_empty() {
+            self.lyrics_scroll_to_first = false;
+            self.lyrics_last_active = active_index;
+            scroll_target = Some(0);
+        } else if self.lyrics_follow
+            && self.lyrics_auto_scroll
             && active_index >= 0
-            && (active_index != self.lyrics_last_active || self.lyrics_scroll_pending)
+            && active_index != self.lyrics_last_active
         {
             self.lyrics_last_active = active_index;
-            self.lyrics_scroll_pending = false;
             scroll_target = Some(active_index as usize);
         }
         let can_seek = state.voice.is_some() && state.status != "idle";
@@ -500,18 +536,26 @@ impl App {
                             let size = 15.0 + (17.5 - 15.0) * active_anim;
                             if !line.words.is_empty() && active_anim > 0.001 {
                                 let mut job = LayoutJob::default();
-                                let upcoming = Color32::from_rgba_unmultiplied(255, 255, 255, 125);
+                                job.wrap.max_width = ui.available_width().max(40.0);
+                                let upcoming = Color32::from_rgba_unmultiplied(255, 255, 255, 122);
                                 let fade = 0.10;
+                                let mut char_cursor = 0usize;
+                                let mut current_range: Option<(usize, usize)> = None;
                                 for word in &line.words {
+                                    let chars = word.text.chars().count();
+                                    if position >= word.start && position < word.end {
+                                        current_range = Some((char_cursor, char_cursor + chars));
+                                    }
+                                    char_cursor += chars;
                                     let word_color = if position >= word.end {
                                         let t = (((position - word.end) / fade).clamp(0.0, 1.0))
                                             as f32;
-                                        mix_color(ACCENT_LIGHT, Color32::WHITE, t)
+                                        mix_color(ACCENT, Color32::WHITE, t)
                                     } else if position >= word.start {
                                         let t = (((position - word.start) / fade)
                                             .clamp(0.0, 1.0))
                                             as f32;
-                                        mix_color(upcoming, ACCENT_LIGHT, t)
+                                        mix_color(upcoming, ACCENT, t)
                                     } else {
                                         upcoming
                                     };
@@ -531,7 +575,41 @@ impl App {
                                         },
                                     );
                                 }
-                                ui.add(Label::new(job).wrap());
+                                let galley = ui.painter().layout_job(job);
+                                let (galley_rect, _) = ui.allocate_exact_size(
+                                    galley.size().max(vec2(1.0, 1.0)),
+                                    Sense::hover(),
+                                );
+                                if let Some((start_char, end_char)) = current_range {
+                                    if let Some(local_rect) =
+                                        glyph_range_rect(&galley, start_char, end_char)
+                                    {
+                                        let alpha =
+                                            (95.0 * active_anim).round().clamp(0.0, 255.0) as u8;
+                                        if alpha > 0 {
+                                            let blur =
+                                                (size * 0.9).round().clamp(8.0, 20.0) as u8;
+                                            let glow_rect = local_rect
+                                                .translate(galley_rect.min.to_vec2())
+                                                .expand2(vec2(1.5, 1.0));
+                                            ui.painter().add(
+                                                egui::Shadow {
+                                                    offset: [0, 0],
+                                                    blur,
+                                                    spread: 0,
+                                                    color: Color32::from_rgba_unmultiplied(
+                                                        88, 101, 242, alpha,
+                                                    ),
+                                                }
+                                                .as_shape(
+                                                    glow_rect,
+                                                    egui::CornerRadius::same(6),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
+                                ui.painter().galley(galley_rect.min, galley, line_color);
                             } else {
                                 ui.add(
                                     Label::new(
@@ -580,6 +658,29 @@ impl App {
                 ctx.request_repaint();
             }
         });
+    }
+}
+
+fn glyph_range_rect(galley: &egui::Galley, start_char: usize, end_char: usize) -> Option<egui::Rect> {
+    let mut index = 0usize;
+    let mut bounds = egui::Rect::NOTHING;
+    for placed in &galley.rows {
+        for glyph in &placed.glyphs {
+            if index >= start_char && index < end_char {
+                let rect = glyph.logical_rect().translate(placed.pos.to_vec2());
+                bounds = if bounds == egui::Rect::NOTHING {
+                    rect
+                } else {
+                    bounds.union(rect)
+                };
+            }
+            index += 1;
+        }
+    }
+    if bounds == egui::Rect::NOTHING {
+        None
+    } else {
+        Some(bounds)
     }
 }
 
@@ -736,7 +837,8 @@ fn draw_progress(
         0.0
     };
     let painter = ui.painter();
-    let track = egui::Rect::from_center_size(rect.center(), vec2(rect.width(), 5.0));
+    let track_center = egui::pos2(rect.center().x, rect.center().y + 5.0);
+    let track = egui::Rect::from_center_size(track_center, vec2(rect.width(), 5.0));
     painter.rect_filled(
         track,
         egui::CornerRadius::same(3),
@@ -749,7 +851,7 @@ fn draw_progress(
     }
     let knob_x = rect.left() + rect.width() * fraction;
     painter.circle_filled(
-        egui::pos2(knob_x, rect.center().y),
+        egui::pos2(knob_x, track_center.y),
         if response.hovered() || app.scrub_position.is_some() {
             7.0
         } else {
@@ -797,7 +899,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
         Sense::hover(),
     );
     // Nudge the transport controls a few pixels up.
-    let shifted = row_rect.translate(vec2(0.0, -7.0));
+    let shifted = row_rect.translate(vec2(0.0, -12.0));
     let mut row_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(shifted)

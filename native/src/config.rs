@@ -109,6 +109,13 @@ fn default_ui_size() -> f32 {
     1.0
 }
 
+pub const UNDO_TOAST_MIN: f32 = 3.0;
+pub const UNDO_TOAST_MAX: f32 = 60.0;
+
+fn default_undo_toast_seconds() -> f32 {
+    10.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionStore {
     #[serde(default)]
@@ -120,6 +127,8 @@ pub struct ConnectionStore {
     /// Version 0 used the old UI-size scale where 1.0 mapped directly to zoom.
     #[serde(default)]
     pub ui_scale_version: u32,
+    #[serde(default = "default_undo_toast_seconds")]
+    pub undo_toast_seconds: f32,
 }
 
 impl Default for ConnectionStore {
@@ -129,6 +138,7 @@ impl Default for ConnectionStore {
             active: None,
             ui_size: default_ui_size(),
             ui_scale_version: 1,
+            undo_toast_seconds: default_undo_toast_seconds(),
         }
     }
 }
@@ -171,6 +181,13 @@ impl ConnectionStore {
             store.ui_size.clamp(UI_SIZE_MIN, UI_SIZE_MAX)
         } else {
             default_ui_size()
+        };
+        store.undo_toast_seconds = if store.undo_toast_seconds.is_finite() {
+            store
+                .undo_toast_seconds
+                .clamp(UNDO_TOAST_MIN, UNDO_TOAST_MAX)
+        } else {
+            default_undo_toast_seconds()
         };
         store.connections.retain(|config| {
             !config.server_url.trim().is_empty() && !config.token.trim().is_empty()
@@ -324,8 +341,6 @@ pub struct Playlist {
     pub name: String,
     #[serde(default)]
     pub songs: Vec<PlaylistSong>,
-    #[serde(default)]
-    pub imported: bool,
 }
 
 impl Playlist {
@@ -340,7 +355,6 @@ impl Playlist {
             id: new_playlist_id(),
             name,
             songs,
-            imported: false,
         }
     }
 

@@ -281,6 +281,7 @@ impl App {
             return;
         }
         let mut dismissed = Vec::new();
+        let mut undo_actions: Vec<crate::app::ToastAction> = Vec::new();
         egui::Area::new(Id::new("toasts"))
             .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0))
             .order(egui::Order::Foreground)
@@ -307,6 +308,22 @@ impl App {
                                         )
                                         .wrap(),
                                     );
+                                    if let Some(action) = &toast.action {
+                                        if widgets::button_sized(
+                                            ui,
+                                            "Undo",
+                                            ButtonStyle::Active,
+                                            true,
+                                            26.0,
+                                            10.0,
+                                            54.0,
+                                        )
+                                        .clicked()
+                                        {
+                                            undo_actions.push(action.clone());
+                                            dismissed.push(toast.id);
+                                        }
+                                    }
                                     if widgets::icon_close(ui) {
                                         dismissed.push(toast.id);
                                     }
@@ -317,6 +334,15 @@ impl App {
             });
         if !dismissed.is_empty() {
             self.toasts.retain(|toast| !dismissed.contains(&toast.id));
+        }
+        for action in undo_actions {
+            match action {
+                crate::app::ToastAction::UndoPlaylistRemove {
+                    playlist_id,
+                    index,
+                    song,
+                } => self.undo_playlist_remove(&playlist_id, index, song),
+            }
         }
     }
 
@@ -603,6 +629,38 @@ impl App {
                             add_connection = true;
                         }
                     });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(110.0, 20.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.label(
+                                RichText::new("Undo notification")
+                                    .size(12.0)
+                                    .color(MUTED),
+                            );
+                        },
+                    );
+                    let mut seconds = self.undo_toast_seconds;
+                    let response = ui.add(
+                        egui::Slider::new(
+                            &mut seconds,
+                            crate::config::UNDO_TOAST_MIN..=crate::config::UNDO_TOAST_MAX,
+                        )
+                        .fixed_decimals(0)
+                        .suffix(" s")
+                        .show_value(true),
+                    );
+                    if response.changed() {
+                        self.undo_toast_seconds = seconds.clamp(
+                            crate::config::UNDO_TOAST_MIN,
+                            crate::config::UNDO_TOAST_MAX,
+                        );
+                        self.connections.undo_toast_seconds = self.undo_toast_seconds;
+                        self.connections.save();
+                    }
+                });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if button(ui, "Close", ButtonStyle::Ghost, true).clicked() {
@@ -790,11 +848,7 @@ impl App {
                             self.modal = ModalState::ImportIds {
                                 target: IdImportTarget::NewPlaylist,
                                 ids_text: String::new(),
-                                name: if requested.is_empty() {
-                                    "Imported playlist".to_string()
-                                } else {
-                                    requested
-                                },
+                                name: requested,
                                 error: None,
                             };
                             keep = false;

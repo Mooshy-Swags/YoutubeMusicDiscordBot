@@ -189,6 +189,7 @@ impl App {
         const QUEUE_ROW_STEP: f32 = 66.0;
         let mut move_request: Option<(i64, i64)> = None;
         let mut ghost_item: Option<QueueItem> = None;
+        let mut interject_downloads = false;
         ui.allocate_ui_with_layout(
             vec2(width, card_height),
             Layout::top_down(Align::Min),
@@ -313,7 +314,30 @@ impl App {
                                                     batch.failed
                                                 ));
                                             }
-                                            ui.label(RichText::new(sub).size(11.5).color(MUTED));
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(sub).size(11.5).color(MUTED));
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if widgets::button_sized(
+                                                            ui,
+                                                            "Interject",
+                                                            ButtonStyle::Ghost,
+                                                            true,
+                                                            26.0,
+                                                            10.0,
+                                                            78.0,
+                                                        )
+                                                        .on_hover_text(
+                                                            "Finish the current download, then stop remaining downloads",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            interject_downloads = true;
+                                                        }
+                                                    },
+                                                );
+                                            });
                                         });
                                     });
                                 });
@@ -330,6 +354,22 @@ impl App {
                                     .size(12.5)
                                     .color(MUTED),
                                 );
+                                if widgets::button_sized(
+                                    ui,
+                                    "Interject",
+                                    ButtonStyle::Ghost,
+                                    true,
+                                    26.0,
+                                    10.0,
+                                    78.0,
+                                )
+                                .on_hover_text(
+                                    "Finish the current download, then stop remaining downloads",
+                                )
+                                .clicked()
+                                {
+                                    interject_downloads = true;
+                                }
                             });
                         }
                         ui.add_space(4.0);
@@ -797,6 +837,9 @@ impl App {
                 })),
                 ApiTag::Silent,
             );
+        }
+        if interject_downloads {
+            self.post(ctx, "/api/downloads/interject", None, ApiTag::InterjectDownloads);
         }
     }
 

@@ -577,6 +577,31 @@ async def removeall(interaction: discord.Interaction):
         player.end_direct_transition()
 
 
+@bot.tree.command(name="interjectdownloads")
+async def interjectdownloads(interaction: discord.Interaction):
+    result = await song_management.interject_downloads()
+    stopped = result.get("stopped", 0)
+    finishing = result.get("finishing", 0)
+    stopped_batches = result.get("stopped_batches", 0)
+    if stopped == 0 and finishing == 0 and stopped_batches == 0:
+        message = "No downloads are pending."
+    elif finishing > 0:
+        message = (
+            f"Stopping remaining downloads. Finishing {finishing} active "
+            f"download{'s' if finishing != 1 else ''} first"
+            + (
+                f"; {stopped} queued download{'s' if stopped != 1 else ''} cancelled."
+                if stopped
+                else "."
+            )
+        )
+    elif stopped > 0:
+        message = f"Stopped {stopped} queued download{'s' if stopped != 1 else ''}."
+    else:
+        message = f"Stopped {stopped_batches} download batch{'es' if stopped_batches != 1 else ''}."
+    await interaction.response.send_message(embed=_notice_embed(message), ephemeral=True)
+
+
 def _id_chain_chunks(chain, limit=1900):
     chunks = []
     current = ""

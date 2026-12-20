@@ -202,6 +202,7 @@ into the data directory automatically on startup.
 - `/queue` — show the queue panel
 - `/pause`, `/resume`, `/skip`, `/previous`
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
+- `/interjectdownloads` — stop pending single/playlist downloads after the currently active download finishes
 - `/toggleloop` — loop off / playlist / single track
 - `/join` — join a voice channel (optional channel argument)
 - `/refreshlyrics` — admin-only: force a fresh lyrics lookup for every song in the queue, with a private progress bar

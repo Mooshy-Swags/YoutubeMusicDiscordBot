@@ -446,6 +446,13 @@ async def queue_move(bot, number, to_number):
     return {"moved": True}
 
 
+async def interject_downloads(bot):
+    """Stop pending downloads after any currently active download finishes."""
+    result = await song_management.interject_downloads()
+    await _refresh_panel_in_place()
+    return {"status": "interjected", **result}
+
+
 async def queue_clear(bot):
     if not player.begin_direct_transition():
         raise ActionError(TRANSITIONING)

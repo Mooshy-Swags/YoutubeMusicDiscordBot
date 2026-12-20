@@ -14,7 +14,9 @@ use crate::api::{
     ApiClient, ApiError, default_server_url, normalize_server_url, spawn_api, spawn_import_queue,
     spawn_login, spawn_ws,
 };
-use crate::config::{AppConfig, ConnectionStore, PlaylistSong, PlaylistStore};
+use crate::config::{
+    AppConfig, ConnectionStore, PlaylistSong, PlaylistStore, UNDO_TOAST_MAX, UNDO_TOAST_MIN,
+};
 use crate::covers::CoverCache;
 use crate::events::{
     ApiTag, AppEvent, MprisCommand, ResolveTarget, SearchHit, ToastLevel, WsStatus,
@@ -125,11 +127,21 @@ pub(crate) struct LocalSeek {
     pub duration: Option<f64>,
 }
 
+#[derive(Clone)]
+pub enum ToastAction {
+    UndoPlaylistRemove {
+        playlist_id: String,
+        index: usize,
+        song: PlaylistSong,
+    },
+}
+
 pub struct Toast {
     pub id: u64,
     pub message: String,
     pub level: ToastLevel,
     pub expires_at: Instant,
+    pub action: Option<ToastAction>,
 }
 
 pub struct App {
@@ -160,12 +172,15 @@ pub struct App {
     pub(crate) pref_lyrics_translation: bool,
 
     pub(crate) show_settings: bool,
+    pub(crate) undo_toast_seconds: f32,
     pub(crate) scrub_position: Option<f64>,
 
     pub(crate) lyrics_auto_scroll: bool,
     pub(crate) lyrics_resume_at: Option<Instant>,
     pub(crate) lyrics_last_active: i64,
     pub(crate) lyrics_scroll_pending: bool,
+    pub(crate) lyrics_scroll_to_first: bool,
+    pub(crate) lyrics_follow: bool,
     pub(crate) lyrics_lines_key: Option<String>,
     lyrics_sync_key: Option<String>,
 
@@ -221,6 +236,9 @@ impl App {
             .playlists
             .first()
             .map(|playlist| playlist.id.clone());
+        let undo_toast_seconds = connections
+            .undo_toast_seconds
+            .clamp(UNDO_TOAST_MIN, UNDO_TOAST_MAX);
         let mpris_update = Some(crate::mpris::start(tx.clone(), cc.egui_ctx.clone()));
         let tray_update = crate::tray::start(tx.clone());
         let mut app = Self {
@@ -249,11 +267,14 @@ impl App {
             pref_lyrics_enabled,
             pref_lyrics_translation,
             show_settings: false,
+            undo_toast_seconds,
             scrub_position: None,
             lyrics_auto_scroll: true,
             lyrics_resume_at: None,
             lyrics_last_active: -2,
             lyrics_scroll_pending: false,
+            lyrics_scroll_to_first: false,
+            lyrics_follow: true,
             lyrics_lines_key: None,
             lyrics_sync_key: None,
             queue_page: 0,
@@ -313,6 +334,21 @@ impl App {
     }
 
     pub(crate) fn add_toast(&mut self, message: impl Into<String>, level: ToastLevel) {
+        self.add_toast_with_action(
+            message,
+            level,
+            Duration::from_millis(4500),
+            None,
+        );
+    }
+
+    pub(crate) fn add_toast_with_action(
+        &mut self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        duration: Duration,
+        action: Option<ToastAction>,
+    ) {
         if self.toasts.len() >= 4 {
             self.toasts.remove(0);
         }
@@ -322,8 +358,27 @@ impl App {
             id,
             message: message.into(),
             level,
-            expires_at: Instant::now() + Duration::from_millis(4500),
+            expires_at: Instant::now() + duration,
+            action,
         });
+    }
+
+    pub(crate) fn undo_playlist_remove(
+        &mut self,
+        playlist_id: &str,
+        index: usize,
+        song: PlaylistSong,
+    ) {
+        let Some(playlist) = self.playlists.find_mut(playlist_id) else {
+            self.add_toast("That playlist no longer exists.", ToastLevel::Error);
+            return;
+        };
+        let insert_at = index.min(playlist.songs.len());
+        let title = song.display_title().to_string();
+        playlist.songs.insert(insert_at, song);
+        let name = playlist.name.clone();
+        self.playlists.save();
+        self.add_toast(format!("Restored “{title}” to “{name}”"), ToastLevel::Success);
     }
 
     pub(crate) fn post(&self, ctx: &Context, path: &str, body: Option<Value>, tag: ApiTag) {
@@ -814,8 +869,7 @@ impl App {
                             fetched.name.trim().to_string()
                         };
                         let count = fetched.songs.len();
-                        let mut playlist = crate::config::Playlist::new(name.clone(), fetched.songs);
-                        playlist.imported = true;
+                        let playlist = crate::config::Playlist::new(name.clone(), fetched.songs);
                         let id = playlist.id.clone();
                         self.playlists.playlists.push(playlist);
                         self.playlists.save();
@@ -851,8 +905,7 @@ impl App {
                             name.trim().to_string()
                         };
                         let count = songs.len();
-                        let mut playlist = crate::config::Playlist::new(name.clone(), songs);
-                        playlist.imported = true;
+                        let playlist = crate::config::Playlist::new(name.clone(), songs);
                         let id = playlist.id.clone();
                         self.playlists.playlists.push(playlist);
                         self.playlists.save();
@@ -1052,6 +1105,33 @@ impl App {
                         ToastLevel::Success,
                     );
                 }
+                ApiTag::InterjectDownloads => {
+                    let stopped = value.get("stopped").and_then(Value::as_i64).unwrap_or(0);
+                    let finishing = value
+                        .get("finishing")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let batches = value
+                        .get("stopped_batches")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let message = if stopped == 0 && finishing == 0 && batches == 0 {
+                        "No downloads are pending.".to_string()
+                    } else if finishing > 0 {
+                        if stopped > 0 {
+                            format!(
+                                "Stopping remaining downloads; finishing {finishing} active first"
+                            )
+                        } else {
+                            "Finishing the active download before stopping…".to_string()
+                        }
+                    } else if stopped > 0 {
+                        format!("Stopped {stopped} queued download(s).")
+                    } else {
+                        format!("Stopped {batches} download batch(es).")
+                    };
+                    self.add_toast(message, ToastLevel::Info);
+                }
                 ApiTag::ToastOnSuccess(message) => {
                     self.add_toast(message, ToastLevel::Success);
                 }
@@ -1165,6 +1245,7 @@ impl App {
             self.lyrics_resume_at = None;
             self.lyrics_last_active = -2;
             self.lyrics_scroll_pending = false;
+            self.lyrics_scroll_to_first = true;
         }
         if state.lyrics.status != "ready" || state.lyrics.lines.is_empty() {
             return;
@@ -1460,17 +1541,14 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
         }
-        if ctx.input(|input| input.viewport().close_requested())
-            && !self.quitting
-            && self.tray_update.is_some()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.key_pressed(egui::Key::Q) && i.modifiers.command) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.enforce_min_window(&ctx);
         self.apply_auto_scale(&ctx);
         self.poll_events(&ctx);
