@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import time
 
@@ -573,6 +574,69 @@ async def removeall(interaction: discord.Interaction):
             vc.stop()
         await player.remove_panel()
         await player.clear_download_panel()
+    finally:
+        player.end_direct_transition()
+
+
+@bot.tree.command(name="exportqueue")
+async def exportqueue(interaction: discord.Interaction):
+    count = len(song_management.id_queue)
+    if count == 0:
+        await interaction.response.send_message(
+            embed=_notice_embed("The queue is empty."), ephemeral=True
+        )
+        return
+    csv_text = song_management.export_queue_csv()
+    file = discord.File(io.BytesIO(csv_text.encode("utf-8")), filename="vrmusic-playlist.csv")
+    embed = _notice_embed(
+        f"Exported {count} queued song(s) as a playlist CSV.\n"
+        "Import it in vr_hv1's Music Player (desktop: import playlist; terminal: i), "
+        "or keep it as a backup."
+    )
+    await interaction.response.send_message(embed=embed, file=file, ephemeral=True)
+
+
+@bot.tree.command(name="importqueue")
+@discord.app_commands.describe(file="A playlist CSV from vr_hv1's Music Player (youtube_id,title,artist)")
+async def importqueue(interaction: discord.Interaction, file: discord.Attachment):
+    if not player.begin_direct_transition():
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
+        )
+        return
+    try:
+        raw = await file.read()
+        rows = song_management.parse_playlist_csv(raw)
+        ids = sum(1 for row in rows if row.get("id"))
+        if ids == 0:
+            await interaction.response.send_message(
+                embed=_notice_embed(
+                    "No YouTube ids in that file. Export a playlist from vr_hv1's Music Player "
+                    "or upload a youtube_id,title,artist CSV."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        title = os.path.splitext(file.filename or "")[0] or "Imported playlist"
+        player.cancel_announcements()
+        player.reset_seek()
+        vc = interaction.guild.voice_client if interaction.guild else None
+        if vc is not None and (vc.is_playing() or vc.is_paused()):
+            vc.stop()
+        await player.remove_panel()
+        result = await song_management.import_playlist_csv(raw, requester_id=interaction.user.id, title=title)
+        await player.clear_download_panel()
+        if result is None:
+            await interaction.followup.send(
+                embed=_notice_embed("Couldn't queue that playlist."), ephemeral=True
+            )
+            return
+        note = f"Importing {ids} song(s) into the queue from “{title}”. They join as they finish downloading."
+        skipped = len(rows) - ids
+        if skipped:
+            note += f" {skipped} row(s) without a YouTube id were skipped."
+        await interaction.followup.send(embed=_notice_embed(note), ephemeral=True)
     finally:
         player.end_direct_transition()
 

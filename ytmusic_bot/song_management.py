@@ -1,10 +1,13 @@
 import asyncio
+import csv
+import io
 import json
 import math
 import os
 import random
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 
 from . import lyrics, music
 from .config import env_bool, env_float, env_int
@@ -683,10 +686,10 @@ async def playlist_batches():
             })
         return result
 
-async def _add_id_playlist(ids, requester_id=None):
+async def _add_id_playlist(ids, requester_id=None, title="Custom playlist"):
     """Build a pseudo-playlist download batch from bare YouTube video IDs."""
     global _next_playlist_batch_id
-    title = "Custom playlist"
+    title = str(title or "Custom playlist").strip() or "Custom playlist"
     _next_playlist_batch_id += 1
     batch_id = _next_playlist_batch_id
     batch = {
@@ -1123,5 +1126,79 @@ def clear_queue():
     queue_generation += 1
     trash_songs(removed_songs)
     save_cache()
+
+
+# ── Playlist files (shared with vr_hv1's Music Player) ───────────────────────
+#
+# The same tiny CSV the music app exports and imports:
+#   youtube_id,title,artist
+# one song per row. A bare list of YouTube ids (one per line) also parses.
+
+PLAYLIST_CSV_HEADER = "youtube_id,title,artist"
+
+
+def export_queue_csv():
+    """The current queue as a vr_hv1's Music Player playlist CSV."""
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(PLAYLIST_CSV_HEADER.split(","))
+    for song, song_id in zip(songs_queue, id_queue):
+        writer.writerow([
+            song_id or song.get("song_id") or "",
+            song.get("song_name") or "",
+            song.get("song_artist") or "",
+        ])
+    return out.getvalue()
+
+
+def parse_playlist_csv(text):
+    """Rows {id, title, artist} from a playlist CSV or bare video ids."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8-sig", "replace")
+    if text.startswith("﻿"):
+        text = text[1:]
+    rows = []
+    for fields in csv.reader(io.StringIO(text)):
+        fields = [f.strip() for f in fields]
+        while len(fields) < 3:
+            fields.append("")
+        if not any(fields):
+            continue
+        if fields[0].lower() == "youtube_id" and fields[1].lower() == "title":
+            continue
+        video_id, title, artist = fields[0], fields[1], fields[2]
+        if video_id:
+            parsed = music.parse_video_id_list(video_id)
+            if parsed:
+                video_id = parsed[0]
+            elif "youtu" in video_id:
+                # A watch / youtu.be / shorts link in the first column.
+                url = video_id if "://" in video_id else "https://" + video_id
+                parsed_url = urlparse(url)
+                found = (parse_qs(parsed_url.query).get("v") or [None])[0]
+                if not found and parsed_url.netloc.endswith("youtu.be"):
+                    found = parsed_url.path.lstrip("/").split("/")[0] or None
+                if found and music.parse_video_id_list(found):
+                    video_id = found
+            if video_id and not music.parse_video_id_list(video_id):
+                video_id = ""  # not a YouTube video id: keep the row for its title
+        if video_id or title:
+            rows.append({"id": video_id, "title": title, "artist": artist})
+    return rows
+
+
+async def import_playlist_csv(text, requester_id=None, title="Imported playlist"):
+    """Replace the queue with the YouTube ids of a playlist CSV.
+
+    Songs are downloaded like any other queued song and join the queue as they
+    finish; the old queue, pending downloads and playback are replaced.
+    Returns the download-batch summary, or None when there are no ids.
+    """
+    rows = parse_playlist_csv(text)
+    ids = [row["id"] for row in rows if row.get("id")]
+    if not ids:
+        return None
+    clear_queue()
+    return await _add_id_playlist(ids, requester_id=requester_id, title=title)
 
 

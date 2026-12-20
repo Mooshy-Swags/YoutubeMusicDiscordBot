@@ -162,12 +162,29 @@ repository root). Old flat-layout files (`.music_cache/`,
 `.playlist_cache.json`, `.player_state.json`, `.music_trash.json`) are migrated
 into the data directory automatically on startup.
 
+### Playlists with vr_hv1's Music Player
+
+The queue in `data/playlist_cache.json` uses the same songs as the
+`youtube_id,title,artist` playlist CSV that
+[vr_hv1's Music Player](https://github.com/CodingTort/vr_hv1-music-player) exports, so
+playlists move both ways:
+
+- **Bot → player:** `/exportqueue` gives a CSV to import in the player (desktop:
+  import playlist; terminal: `i`).
+- **Player → bot:** `/importqueue` takes that CSV and replaces the queue with it.
+- **Directly through `data/`:** the player's "Bot" buttons (desktop, next to a
+  playlist's export icon) and `b` / `I` in the terminal client write a playlist into
+  this `data/playlist_cache.json` and read the queue back as a playlist. The bot reads
+  the file when it starts (or use `/importqueue` while it runs).
+
 ## Discord commands
 
 - `/play <query|url|id1,id2,...>` — search, queue a song/playlist, a bare YouTube video ID, or a comma-separated list of 11-character video IDs as a sequential pseudo-playlist
 - `/queue` — show the queue panel
 - `/pause`, `/resume`, `/skip`, `/previous`
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
+- `/exportqueue` — download the current queue as a `youtube_id,title,artist` playlist CSV
+- `/importqueue <file>` — replace the queue with a playlist CSV (e.g. a playlist exported from [vr_hv1's Music Player](https://github.com/CodingTort/vr_hv1-music-player)); the songs are downloaded as usual and join the queue as they finish
 - `/toggleloop` — loop off / playlist / single track
 - `/join` — join a voice channel (optional channel argument)
 - `/refreshlyrics` — admin-only: force a fresh lyrics lookup for every song in the queue, with a private progress bar
