@@ -136,6 +136,9 @@ class MprisMedia {
         metadata['mpris:length'] = Math.round(state.duration * 1e6);
       }
       if (state.cover) metadata['mpris:artUrl'] = String(state.cover);
+      if (state.song_id) {
+        metadata['xesam:url'] = `https://www.youtube.com/watch?v=${encodeURIComponent(String(state.song_id))}`;
+      }
       const key = JSON.stringify(metadata);
       this.currentTrackId = trackId;
       if (key !== this.lastMetadataKey) {

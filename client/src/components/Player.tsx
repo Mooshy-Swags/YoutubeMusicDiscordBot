@@ -17,6 +17,7 @@ import {
   RepeatOneIcon,
   Rewind15Icon,
   TopIcon,
+  YoutubeIcon,
 } from './Icons';
 
 export interface PlayerActions {
@@ -130,6 +131,18 @@ export function Player({ state, elapsed, actions, onGoSearch }: Props) {
                     <span>Added by {song.requester_name}</span>
                   )}
                 </p>
+              )}
+              {song.song_id && (
+                <a
+                  className="youtube-link"
+                  href={`https://www.youtube.com/watch?v=${encodeURIComponent(song.song_id)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open this song on YouTube"
+                >
+                  <YoutubeIcon size={15} />
+                  <span>Open on YouTube</span>
+                </a>
               )}
             </div>
 

@@ -252,6 +252,15 @@ export function DragHandleIcon(props: IconProps) {
   );
 }
 
+export function YoutubeIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="2.8" y="5.5" width="18.4" height="13" rx="4" />
+      <path d="M10 9.2v5.6l5-2.8Z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function MusicIcon(props: IconProps) {
   return (
     <svg {...base(props)}>

@@ -469,6 +469,13 @@ def _voice_is_active():
     return vc is not None and (vc.is_playing() or vc.is_paused())
 
 
+def _youtube_url(song):
+    song_id = song.get("song_id") if isinstance(song, dict) else None
+    if not song_id:
+        return None
+    return f"https://www.youtube.com/watch?v={song_id}"
+
+
 def build_panel_embed():
     song = song_management.get_song()
     if song is None:
@@ -483,10 +490,12 @@ def build_panel_embed():
     name = song.get("song_name") or "Unknown title"
     artist = song.get("song_artist") or "Unknown artist"
     cover = song.get("song_cover")
+    youtube = _youtube_url(song)
+    link_line = f"\n[Open on YouTube]({youtube})" if youtube else ""
     if not _voice_is_active():
         embed = discord.Embed(
             title="Nothing currently playing",
-            description=f"Next: **{name}** — {artist}",
+            description=f"Next: **{name}** — {artist}{link_line}",
             color=discord.Color.blurple(),
         )
         if cover:
@@ -494,7 +503,7 @@ def build_panel_embed():
         return embed
     embed = discord.Embed(
         title="Currently playing",
-        description=f"**{name}** — {artist}",
+        description=f"**{name}** — {artist}{link_line}",
         color=discord.Color.green(),
     )
     if cover:
