@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use eframe::egui;
 use egui::{
     Align, Align2, CentralPanel, Color32, Context, Frame, Id, Layout, Margin, Modal, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, Ui, vec2,
+    ScrollArea, Sense, Stroke, Ui, vec2,
 };
 
 use crate::app::{App, IdImportTarget, ModalState};
@@ -12,7 +12,7 @@ use crate::events::{ResolveTarget, ToastLevel};
 use crate::models::format_time;
 use crate::widgets::{
     self, ACCENT, ACCENT_LIGHT, BG, BORDER, BORDER_STRONG, ButtonStyle, DANGER, DANGER_SOFT,
-    INPUT_BG, Icon, MUTED, MUTED_2, TEXT, TOAST_BG, button, text_input,
+    Icon, MUTED, MUTED_2, TEXT, TOAST_BG, button, text_input,
 };
 use crate::ytdlp::{spawn_fetch_playlist, spawn_resolve_ids};
 
@@ -262,7 +262,13 @@ impl App {
             .fill(crate::widgets::CARD)
             .stroke(Stroke::new(1.0, BORDER_STRONG))
             .corner_radius(20)
-            .inner_margin(Margin::same(22));
+            .inner_margin(Margin::same(22))
+            .shadow(egui::Shadow {
+                offset: [0, 18],
+                blur: 46,
+                spread: 0,
+                color: Color32::from_black_alpha(130),
+            });
         egui::Modal::new(Id::new("prompt-dialog"))
             .frame(modal_frame)
             .show(ctx, |ui| {
@@ -419,7 +425,13 @@ impl App {
             .fill(crate::widgets::CARD)
             .stroke(Stroke::new(1.0, BORDER_STRONG))
             .corner_radius(20)
-            .inner_margin(Margin::same(22));
+            .inner_margin(Margin::same(22))
+            .shadow(egui::Shadow {
+                offset: [0, 18],
+                blur: 46,
+                spread: 0,
+                color: Color32::from_black_alpha(130),
+            });
         egui::Modal::new(Id::new("settings-dialog"))
             .frame(modal_frame)
             .show(ctx, |ui| {
@@ -573,7 +585,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 Modal::new(Id::new("new-playlist-dialog"))
                     .frame(modal_frame)
                     .show(ctx, |ui| {
@@ -747,7 +765,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 let playlists = self.playlists.playlists.clone();
                 Modal::new(Id::new("add-from-playlist-dialog"))
                     .frame(modal_frame)
@@ -897,7 +921,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 let mut add_to: Option<String> = None;
                 let mut create_new = false;
                 Modal::new(Id::new("add-to-playlist"))
@@ -1032,7 +1062,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 Modal::new(Id::new("save-queue-dialog"))
                     .frame(modal_frame)
                     .show(ctx, |ui| {
@@ -1138,7 +1174,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 Modal::new(Id::new("export-text-dialog"))
                     .frame(modal_frame)
                     .show(ctx, |ui| {
@@ -1162,19 +1204,14 @@ impl App {
                                 .color(MUTED),
                         );
                         ui.add_space(4.0);
-                        Frame::new()
-                            .fill(INPUT_BG)
-                            .stroke(Stroke::new(1.0, BORDER))
-                            .corner_radius(12)
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    TextEdit::multiline(&mut text)
-                                        .frame(Frame::NONE)
-                                        .desired_width(480.0)
-                                        .desired_rows(5),
-                                );
-                            });
+                        widgets::multiline_input(
+                            ui,
+                            Id::new("export-ids-text"),
+                            &mut text,
+                            "",
+                            460.0,
+                            5,
+                        );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             if button(ui, "Copy", ButtonStyle::Primary, true).clicked() {
@@ -1204,7 +1241,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 Modal::new(Id::new("import-ids-dialog"))
                     .frame(modal_frame)
                     .show(ctx, |ui| {
@@ -1245,21 +1288,14 @@ impl App {
                             );
                         }
                         ui.label(RichText::new("YouTube IDs").size(12.0).color(MUTED));
-                        Frame::new()
-                            .fill(INPUT_BG)
-                            .stroke(Stroke::new(1.0, BORDER))
-                            .corner_radius(12)
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    TextEdit::multiline(&mut ids_text)
-                                        .id(Id::new("import-ids-text"))
-                                        .frame(Frame::NONE)
-                                        .hint_text("dQw4w9WgXcQ,oHg5SJYRHA0,…")
-                                        .desired_width(460.0)
-                                        .desired_rows(4),
-                                );
-                            });
+                        widgets::multiline_input(
+                            ui,
+                            Id::new("import-ids-text"),
+                            &mut ids_text,
+                            "dQw4w9WgXcQ,oHg5SJYRHA0,…",
+                            440.0,
+                            4,
+                        );
                         if let Some(err) = &error {
                             ui.label(RichText::new(err).size(12.0).color(DANGER));
                         }
@@ -1323,7 +1359,13 @@ impl App {
                     .fill(crate::widgets::CARD)
                     .stroke(Stroke::new(1.0, BORDER_STRONG))
                     .corner_radius(20)
-                    .inner_margin(Margin::same(22));
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 18],
+                        blur: 46,
+                        spread: 0,
+                        color: Color32::from_black_alpha(130),
+                    });
                 Modal::new(Id::new("import-youtube-dialog"))
                     .frame(modal_frame)
                     .show(ctx, |ui| {

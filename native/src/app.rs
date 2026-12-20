@@ -842,7 +842,7 @@ impl App {
                         self.add_toast("The queue is empty.", ToastLevel::Info);
                     } else {
                         self.modal = ModalState::ExportText {
-                            title: "Queue IDs".to_string(),
+                            title: "Export queue IDs".to_string(),
                             text: ids,
                         };
                     }
@@ -1072,6 +1072,7 @@ impl App {
                     .corner_radius(22)
                     .inner_margin(Margin::symmetric(4, 4))
                     .show(ui, |ui| {
+                        ui.set_height(36.0);
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for tab in tabs {
                             let badge = badge_for(tab);
@@ -1374,14 +1375,14 @@ impl eframe::App for App {
                                     vec2(content_width, 0.0),
                                     Layout::top_down(Align::Min),
                                     |ui| {
-                                        ui.add_space(18.0);
+                                        ui.add_space(16.0);
                                         match self.tab {
                                             Tab::Player => self.draw_player_tab(ui, &ctx),
                                             Tab::Queue => self.draw_queue_tab(ui, &ctx),
                                             Tab::Search => self.draw_search_tab(ui, &ctx),
                                             Tab::Playlists => self.draw_playlists_tab(ui, &ctx),
                                         }
-                                        ui.add_space(26.0);
+                                        ui.add_space(16.0);
                                     },
                                 );
                             });
@@ -1393,7 +1394,7 @@ impl eframe::App for App {
                             vec2(content_width, viewport_height),
                             Layout::top_down(Align::Min),
                             |ui| {
-                                ui.add_space(12.0);
+                                ui.add_space(16.0);
                                 match self.tab {
                                     Tab::Player => self.draw_player_tab(ui, &ctx),
                                     Tab::Queue => self.draw_queue_tab(ui, &ctx),

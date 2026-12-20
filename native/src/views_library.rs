@@ -29,7 +29,9 @@ impl App {
         let fixed_height = !self.page_scroll;
         let available_height = ui.available_height();
         let card_height = if fixed_height {
-            (available_height - 18.0).max(180.0)
+            // Account for the card's trailing layout spacing so the visual
+            // top and bottom padding match.
+            (available_height - 20.0).max(180.0)
         } else {
             0.0
         };
@@ -159,6 +161,12 @@ impl App {
                                 .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 8))
                                 .stroke(Stroke::new(1.0, BORDER))
                                 .corner_radius(14)
+                                .shadow(egui::Shadow {
+                                    offset: [0, 2],
+                                    blur: 6,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(38),
+                                })
                                 .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -338,6 +346,12 @@ impl App {
                                     )
                                 })
                                 .corner_radius(14)
+                                .shadow(egui::Shadow {
+                                    offset: [0, 2],
+                                    blur: 6,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(38),
+                                })
                                 .inner_margin(Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -572,58 +586,52 @@ impl App {
                     }
 
                     if total_pages > 1 {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
+                        let window_size = 5usize;
+                        let mut window_start = page.saturating_sub(2);
+                        if window_start + window_size > total_pages {
+                            window_start = total_pages.saturating_sub(window_size);
+                        }
+                        let window_end = (window_start + window_size).min(total_pages);
+                        let page_count = (window_end - window_start) as f32;
+                        let total_width = 36.0 * (2.0 + page_count)
+                            + 8.0 * 2.0
+                            + if page_count > 1.0 {
+                                6.0 * (page_count - 1.0)
+                            } else {
+                                0.0
+                            };
                         ui.horizontal(|ui| {
-                            ui.with_layout(
-                                Layout::centered_and_justified(egui::Direction::LeftToRight),
-                                |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        if widgets::icon_button(
-                                            ui,
-                                            Icon::Prev,
-                                            36.0,
-                                            page > 0,
-                                            false,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.queue_page = page.saturating_sub(1);
-                                        }
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let window_size = 5usize;
-                                        let mut window_start = page.saturating_sub(2);
-                                        if window_start + window_size > total_pages {
-                                            window_start = total_pages.saturating_sub(window_size);
-                                        }
-                                        for page_index in window_start
-                                            ..(window_start + window_size).min(total_pages)
-                                        {
-                                            if widgets::page_button(
-                                                ui,
-                                                &(page_index + 1).to_string(),
-                                                page_index == page,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.queue_page = page_index;
-                                            }
-                                        }
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        if widgets::icon_button(
-                                            ui,
-                                            Icon::Next,
-                                            36.0,
-                                            page + 1 < total_pages,
-                                            false,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.queue_page = (page + 1).min(total_pages - 1);
-                                        }
-                                    });
-                                },
-                            );
+                            ui.add_space(((ui.available_width() - total_width) * 0.5).max(0.0));
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if widgets::icon_button(ui, Icon::Prev, 36.0, page > 0, false).clicked()
+                            {
+                                self.queue_page = page.saturating_sub(1);
+                            }
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for page_index in window_start..window_end {
+                                if widgets::page_button(
+                                    ui,
+                                    &(page_index + 1).to_string(),
+                                    page_index == page,
+                                )
+                                .clicked()
+                                {
+                                    self.queue_page = page_index;
+                                }
+                            }
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Next,
+                                36.0,
+                                page + 1 < total_pages,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                self.queue_page = (page + 1).min(total_pages - 1);
+                            }
                         });
                     }
                     ui.add_space(4.0);
@@ -637,14 +645,10 @@ impl App {
             return;
         };
         let in_call = state.in_call();
-        let width = ui.available_width();
         let available_height = ui.available_height();
-        ui.allocate_ui_with_layout(
-            vec2(width, 0.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                if !in_call {
-                    Frame::new()
+        {
+            if !in_call {
+                Frame::new()
                         .fill(Color32::from_rgba_unmultiplied_const(251, 191, 36, 18))
                         .stroke(Stroke::new(
                             1.0,
@@ -677,95 +681,89 @@ impl App {
                                 });
                             });
                         });
-                    ui.add_space(12.0);
-                }
+                ui.add_space(12.0);
+            }
 
-                let reserve = if state.voice.is_some() { 96.0 } else { 112.0 };
-                let max_results_height = if self.page_scroll {
-                    320.0
-                } else {
-                    (available_height - reserve - 196.0).clamp(100.0, 520.0)
-                };
-                widgets::card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    widgets::section_title(ui, Icon::Search, "Add to queue", None);
-                    ui.add_space(14.0);
-                    let avail = ui.available_width();
-                    let mut submit = false;
-                    let button_w = 108.0f32;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let input_width = (avail - button_w - 10.0 - 28.0).max(120.0);
-                        let before = self.search_query.clone();
-                        let response = widgets::search_input(
-                            ui,
-                            Id::new("search-query"),
-                            &mut self.search_query,
-                            "Song, artist, video URL or playlist link…",
-                            input_width,
-                        );
-                        if self.search_query != before {
-                            self.search_results.clear();
-                            self.search_request = 0;
-                            self.search_busy = false;
-                        }
-                        if response.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
-                            submit = true;
-                        }
-                        let busy = self.search_busy || self.queue_add_busy;
-                        let label = if self.search_busy {
-                            "Searching…"
-                        } else if self.queue_add_busy {
-                            "Adding…"
+            let max_results_height = if self.page_scroll {
+                320.0
+            } else {
+                // Leave equal top/bottom breathing room so the card never
+                // touches the bottom edge of the window.
+                (available_height - 220.0).clamp(120.0, 680.0)
+            };
+            widgets::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                widgets::section_title(ui, Icon::Search, "Add to queue", None);
+                ui.add_space(14.0);
+                let avail = ui.available_width();
+                let mut submit = false;
+                let button_w = 108.0f32;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let input_width = (avail - button_w - 10.0 - 28.0).max(120.0);
+                    let before = self.search_query.clone();
+                    let response = widgets::search_input(
+                        ui,
+                        Id::new("search-query"),
+                        &mut self.search_query,
+                        "Song, artist, video URL or playlist link…",
+                        input_width,
+                    );
+                    if self.search_query != before {
+                        self.search_results.clear();
+                        self.search_request = 0;
+                        self.search_busy = false;
+                    }
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    let busy = self.search_busy || self.queue_add_busy;
+                    let label = if self.search_busy {
+                        "Searching…"
+                    } else if self.queue_add_busy {
+                        "Adding…"
+                    } else {
+                        "Search"
+                    };
+                    if widgets::button_sized(
+                        ui,
+                        label,
+                        ButtonStyle::Primary,
+                        in_call && !busy && !self.search_query.trim().is_empty(),
+                        48.0,
+                        28.0,
+                        button_w,
+                    )
+                    .clicked()
+                    {
+                        submit = true;
+                    }
+                });
+                if submit && in_call && !self.search_busy && !self.queue_add_busy {
+                    let query = self.search_query.trim().to_string();
+                    if !query.is_empty() {
+                        let direct = query.contains("youtube.com")
+                            || query.contains("youtu.be")
+                            || !crate::views::parse_id_chain(&query).is_empty();
+                        if direct {
+                            self.queue_add_busy = true;
+                            self.post(
+                                ctx,
+                                "/api/play",
+                                Some(serde_json::json!({ "query": query })),
+                                ApiTag::Play,
+                            );
                         } else {
-                            "Search"
-                        };
-                        if widgets::button_sized(
-                            ui,
-                            label,
-                            ButtonStyle::Primary,
-                            in_call && !busy && !self.search_query.trim().is_empty(),
-                            48.0,
-                            28.0,
-                            button_w,
-                        )
-                        .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
-                    if submit && in_call && !self.search_busy && !self.queue_add_busy {
-                        let query = self.search_query.trim().to_string();
-                        if !query.is_empty() {
-                            let direct = query.contains("youtube.com")
-                                || query.contains("youtu.be")
-                                || !crate::views::parse_id_chain(&query).is_empty();
-                            if direct {
-                                self.queue_add_busy = true;
-                                self.post(
-                                    ctx,
-                                    "/api/play",
-                                    Some(serde_json::json!({ "query": query })),
-                                    ApiTag::Play,
-                                );
-                            } else {
-                                let request_id = self.next_search_id();
-                                self.search_request = request_id;
-                                self.search_busy = true;
-                                self.search_results.clear();
-                                ytdlp::spawn_search(
-                                    self.tx.clone(),
-                                    ctx.clone(),
-                                    request_id,
-                                    query,
-                                );
-                            }
+                            let request_id = self.next_search_id();
+                            self.search_request = request_id;
+                            self.search_busy = true;
+                            self.search_results.clear();
+                            ytdlp::spawn_search(self.tx.clone(), ctx.clone(), request_id, query);
                         }
                     }
-                    ui.add_space(14.0);
-                    ui.allocate_ui_with_layout(
+                }
+                ui.add_space(14.0);
+                ui.allocate_ui_with_layout(
                         vec2(ui.available_width().min(560.0), 0.0),
                         Layout::top_down(Align::Min),
                         |ui| {
@@ -781,132 +779,118 @@ impl App {
                             );
                         },
                     );
-                    if self.search_busy {
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new("Searching with yt-dlp…")
-                                    .size(12.5)
-                                    .color(MUTED),
-                            );
-                        });
-                    }
-                    if !self.search_results.is_empty() {
-                        ui.add_space(10.0);
-                        let mut queue_hit: Option<crate::events::SearchHit> = None;
-                        widgets::scrollable_fit(
-                            ui,
-                            Id::new("queue-search-results"),
-                            max_results_height,
-                            |ui| {
-                                for hit in &self.search_results {
-                                    Frame::new()
-                                        .fill(Color32::from_rgba_unmultiplied_const(
-                                            255, 255, 255, 5,
-                                        ))
-                                        .stroke(Stroke::new(1.0, BORDER))
-                                        .corner_radius(12)
-                                        .inner_margin(Margin::symmetric(8, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                self.covers.draw(
-                                                    ui,
-                                                    &self.tx,
-                                                    ctx,
-                                                    Some(&hit.cover),
-                                                    40.0,
-                                                    9,
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if button(
-                                                            ui,
-                                                            "+ Add to queue",
-                                                            ButtonStyle::Active,
-                                                            in_call && !self.queue_add_busy,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            queue_hit = Some(hit.clone());
-                                                        }
-                                                        ui.label(
-                                                            RichText::new(format_time(hit.duration))
-                                                                .size(11.0)
-                                                                .color(MUTED_2),
-                                                        );
-                                                        ui.with_layout(
-                                                            Layout::left_to_right(Align::Center),
-                                                            |ui| {
-                                                                ui.vertical(|ui| {
-                                                                    ui.set_width(
-                                                                        ui.available_width(),
-                                                                    );
-                                                                    ui.add(
-                                                                        Label::new(
-                                                                            RichText::new(&hit.title)
-                                                                                .size(12.5)
-                                                                                .strong()
-                                                                                .variation("wght", 600.0),
-                                                                        )
-                                                                        .truncate(),
-                                                                    );
-                                                                    ui.add(
-                                                                        Label::new(
-                                                                            RichText::new(format!(
-                                                                                "{} · {}",
-                                                                                hit.artist, hit.id
-                                                                            ))
-                                                                            .size(11.0)
-                                                                            .color(MUTED),
-                                                                        )
-                                                                        .truncate(),
-                                                                    );
-                                                                });
-                                                            },
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    ui.add_space(2.0);
-                                }
-                            },
-                        );
-                        if let Some(hit) = queue_hit {
-                            self.queue_add_busy = true;
-                            self.post(
-                                ctx,
-                                "/api/play",
-                                Some(serde_json::json!({
-                                    "query": format!("https://www.youtube.com/watch?v={}", hit.id)
-                                })),
-                                ApiTag::Play,
-                            );
-                        }
-                    }
-                });
-                if let Some(voice) = &state.voice {
-                    ui.add_space(14.0);
-                    widgets::card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Connected").size(14.0).strong().variation("wght", 700.0));
-                        ui.add_space(2.0);
+                if self.search_busy {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
                         ui.label(
-                            RichText::new(format!(
-                                "Playback controls target {}.",
-                                voice.label()
-                            ))
-                            .size(12.5)
-                            .color(MUTED),
+                            RichText::new("Searching with yt-dlp…")
+                                .size(12.5)
+                                .color(MUTED),
                         );
                     });
                 }
-                ui.add_space(4.0);
-            },
-        );
+                if !self.search_results.is_empty() {
+                    ui.add_space(10.0);
+                    let mut queue_hit: Option<crate::events::SearchHit> = None;
+                    widgets::scrollable_fit(
+                        ui,
+                        Id::new("queue-search-results"),
+                        max_results_height,
+                        |ui| {
+                            for hit in &self.search_results {
+                                Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 5))
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(12)
+                                    .shadow(egui::Shadow {
+                                        offset: [0, 2],
+                                        blur: 6,
+                                        spread: 0,
+                                        color: Color32::from_black_alpha(38),
+                                    })
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            self.covers.draw(
+                                                ui,
+                                                &self.tx,
+                                                ctx,
+                                                Some(&hit.cover),
+                                                40.0,
+                                                9,
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if button(
+                                                        ui,
+                                                        "+ Add to queue",
+                                                        ButtonStyle::Active,
+                                                        in_call && !self.queue_add_busy,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        queue_hit = Some(hit.clone());
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(format_time(hit.duration))
+                                                            .size(11.0)
+                                                            .color(MUTED_2),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.vertical(|ui| {
+                                                                ui.set_width(ui.available_width());
+                                                                ui.add(
+                                                                    Label::new(
+                                                                        RichText::new(&hit.title)
+                                                                            .size(12.5)
+                                                                            .strong()
+                                                                            .variation(
+                                                                                "wght", 600.0,
+                                                                            ),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                                ui.add(
+                                                                    Label::new(
+                                                                        RichText::new(format!(
+                                                                            "{} · {}",
+                                                                            hit.artist, hit.id
+                                                                        ))
+                                                                        .size(11.0)
+                                                                        .color(MUTED),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            });
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(2.0);
+                            }
+                        },
+                    );
+                    if let Some(hit) = queue_hit {
+                        self.queue_add_busy = true;
+                        self.post(
+                            ctx,
+                            "/api/play",
+                            Some(serde_json::json!({
+                                "query": format!("https://www.youtube.com/watch?v={}", hit.id)
+                            })),
+                            ApiTag::Play,
+                        );
+                    }
+                }
+            });
+        }
     }
 
     pub(crate) fn draw_mini_player(&mut self, ui: &mut Ui, ctx: &Context) {

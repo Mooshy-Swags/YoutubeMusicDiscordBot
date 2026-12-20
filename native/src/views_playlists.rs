@@ -61,7 +61,7 @@ impl App {
         let column_height = if self.page_scroll {
             0.0
         } else {
-            (ui.available_height() - 18.0).max(180.0)
+            (ui.available_height() - 16.0).max(180.0)
         };
         if width >= 820.0 {
             let sidebar_width = 286.0;
@@ -177,6 +177,12 @@ impl App {
                             Stroke::new(1.0, BORDER)
                         })
                         .corner_radius(14)
+                        .shadow(egui::Shadow {
+                            offset: [0, 2],
+                            blur: 6,
+                            spread: 0,
+                            color: Color32::from_black_alpha(38),
+                        })
                         .inner_margin(Margin::symmetric(8, 7))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -356,7 +362,7 @@ impl App {
                                 self.add_toast("This playlist has no video IDs.", ToastLevel::Info);
                             } else {
                                 self.modal = ModalState::ExportText {
-                                    title: format!("{} IDs", playlist.name),
+                                    title: "Export playlist IDs".to_string(),
                                     text: chain,
                                 };
                             }
@@ -517,6 +523,12 @@ impl App {
                                 .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 5))
                                 .stroke(Stroke::new(1.0, BORDER))
                                 .corner_radius(12)
+                                .shadow(egui::Shadow {
+                                    offset: [0, 2],
+                                    blur: 6,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(38),
+                                })
                                 .inner_margin(Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
@@ -792,6 +804,12 @@ impl App {
                                 .fill(Color32::from_rgba_unmultiplied_const(255, 255, 255, 4))
                                 .stroke(Stroke::new(1.0, BORDER))
                                 .corner_radius(12)
+                                .shadow(egui::Shadow {
+                                    offset: [0, 2],
+                                    blur: 6,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(38),
+                                })
                                 .inner_margin(Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());

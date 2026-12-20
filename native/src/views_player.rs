@@ -4,8 +4,8 @@ use eframe::egui;
 use egui::epaint::text::VariationCoords;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, Context, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, RichText, Sense,
-    Stroke, Ui, vec2,
+    Align, Color32, Context, CursorIcon, FontId, Frame, Id, Label, Layout, Margin, Response,
+    RichText, Sense, Stroke, Ui, vec2,
 };
 
 use crate::app::{App, ModalState, Tab};
@@ -108,6 +108,12 @@ impl App {
                                 Color32::from_rgba_unmultiplied_const(88, 101, 242, 78),
                             ))
                             .corner_radius(14)
+                            .shadow(egui::Shadow {
+                                offset: [0, 2],
+                                blur: 6,
+                                spread: 0,
+                                color: Color32::from_black_alpha(38),
+                            })
                             .inner_margin(Margin::symmetric(12, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -402,12 +408,9 @@ impl App {
         let mut seek_to: Option<f64> = None;
         let now = Instant::now();
 
-        let scroll_height = if !self.lyrics_auto_scroll {
-            body_height - 40.0
-        } else {
-            body_height
-        };
-        widgets::scrollable(ui, Id::new("lyrics-scroll"), scroll_height, |ui| {
+        let scroll_height = (body_height - 38.0).max(100.0);
+        let mut active_row_rect: Option<egui::Rect> = None;
+        let output = widgets::scrollable_show(ui, Id::new("lyrics-scroll"), scroll_height, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let hovered = ui.rect_contains_pointer(ui.max_rect());
             let scrolled = ui.input(|input| input.smooth_scroll_delta.y != 0.0);
@@ -447,6 +450,12 @@ impl App {
                         Color32::TRANSPARENT
                     })
                     .corner_radius(12)
+                    .shadow(egui::Shadow {
+                        offset: [0, 2],
+                        blur: 6,
+                        spread: 0,
+                        color: Color32::from_black_alpha(38),
+                    })
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -505,6 +514,9 @@ impl App {
                         });
                     });
                 let row_rect = row.response.rect;
+                if active {
+                    active_row_rect = Some(row_rect);
+                }
                 let row_response = row.response.interact(Sense::click());
                 if row_response.hovered() && can_seek {
                     ui.painter().rect_filled(
@@ -537,7 +549,14 @@ impl App {
                 ApiTag::Silent,
             );
         }
-        if !self.lyrics_auto_scroll {
+        let active_visible = active_row_rect
+            .map(|rect| rect.intersects(output.inner_rect))
+            .unwrap_or(true);
+        let show_jump = active_index >= 0
+            && active_row_rect.is_some()
+            && !active_visible
+            && scroll_target.is_none();
+        if show_jump {
             ui.vertical_centered(|ui| {
                 if button(ui, "Jump to current line", ButtonStyle::Active, true).clicked() {
                     self.lyrics_auto_scroll = true;
@@ -747,14 +766,24 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     let playing = state.status == "playing";
     let can_toggle = in_call && (state.current.song.is_some() || state.queue.total > 0);
     ui.vertical_centered(|ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let total_w = 48.0 * 4.0 + 68.0 + 6.0 * 4.0;
             ui.add_space(((ui.available_width() - total_w) * 0.5).max(0.0));
-            if widgets::icon_button(ui, Icon::Prev, 48.0, in_call, false).clicked() {
+            // Place the 48px buttons in 68px-tall centered cells so their icons
+            // line up vertically with the larger 68px play button.
+            let centered_icon = |ui: &mut Ui, icon: Icon, enabled: bool| -> Response {
+                ui.allocate_ui_with_layout(
+                    vec2(48.0, 68.0),
+                    Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| widgets::icon_button(ui, icon, 48.0, enabled, false),
+                )
+                .inner
+            };
+            if centered_icon(ui, Icon::Prev, in_call).clicked() {
                 app.action(ctx, "/api/previous");
             }
-            if widgets::icon_button(ui, Icon::Rewind15, 48.0, can_control, false).clicked() {
+            if centered_icon(ui, Icon::Rewind15, can_control).clicked() {
                 app.post(
                     ctx,
                     "/api/seek",
@@ -822,7 +851,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
             if response.clicked() {
                 app.action(ctx, "/api/toggle");
             }
-            if widgets::icon_button(ui, Icon::Forward15, 48.0, can_control, false).clicked() {
+            if centered_icon(ui, Icon::Forward15, can_control).clicked() {
                 app.post(
                     ctx,
                     "/api/seek",
@@ -830,7 +859,7 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
                     ApiTag::Silent,
                 );
             }
-            if widgets::icon_button(ui, Icon::Next, 48.0, in_call, false).clicked() {
+            if centered_icon(ui, Icon::Next, in_call).clicked() {
                 app.action(ctx, "/api/skip");
             }
         });

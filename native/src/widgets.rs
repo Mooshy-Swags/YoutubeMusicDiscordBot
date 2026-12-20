@@ -7,6 +7,7 @@ use eframe::egui::{
     TextStyle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use egui::epaint::text::VariationCoords;
+use egui::epaint::{Brush, RectShape};
 use egui::text::{LayoutJob, TextFormat};
 
 pub const BG: Color32 = Color32::from_rgb(9, 11, 16);
@@ -25,7 +26,7 @@ pub const ACCENT_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(88, 101, 
 pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
 pub const DANGER_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(248, 113, 113, 42);
 pub const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
-pub const INPUT_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 16);
+pub const INPUT_BG: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 66);
 pub const TOAST_BG: Color32 = Color32::from_rgb(22, 29, 42);
 
 pub fn weighted_galley(
@@ -46,6 +47,113 @@ pub fn weighted_galley(
     painter.layout_job(job)
 }
 
+fn make_gradient_texture(
+    ctx: &egui::Context,
+    name: &str,
+    top_left: Color32,
+    bottom_right: Color32,
+    vertical_only: bool,
+) -> egui::TextureHandle {
+    let size = 32usize;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let ty = y as f32 / (size - 1) as f32;
+            let tx = x as f32 / (size - 1) as f32;
+            let t = if vertical_only { ty } else { (tx + ty) * 0.5 };
+            let lerp = |a: u8, b: u8| -> u8 {
+                (a as f32 + (b as f32 - a as f32) * t)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            rgba.extend_from_slice(&[
+                lerp(top_left.r(), bottom_right.r()),
+                lerp(top_left.g(), bottom_right.g()),
+                lerp(top_left.b(), bottom_right.b()),
+                255,
+            ]);
+        }
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba);
+    ctx.load_texture(name, image, TextureOptions::LINEAR)
+}
+
+fn cached_gradient_texture(
+    ctx: &egui::Context,
+    key: &'static str,
+    top_left: Color32,
+    bottom_right: Color32,
+    vertical_only: bool,
+) -> egui::TextureHandle {
+    let id = egui::Id::new(key);
+    if let Some(texture) = ctx.data_mut(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let texture = make_gradient_texture(ctx, key, top_left, bottom_right, vertical_only);
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
+}
+
+fn card_gradient_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    cached_gradient_texture(
+        ctx,
+        "card-gradient-texture",
+        Color32::from_rgb(27, 34, 50),
+        Color32::from_rgb(19, 24, 35),
+        true,
+    )
+}
+
+fn primary_gradient_texture(ctx: &egui::Context, hovered: bool) -> egui::TextureHandle {
+    if hovered {
+        cached_gradient_texture(
+            ctx,
+            "primary-gradient-hover",
+            Color32::from_rgb(106, 118, 255),
+            Color32::from_rgb(79, 91, 213),
+            false,
+        )
+    } else {
+        cached_gradient_texture(
+            ctx,
+            "primary-gradient",
+            Color32::from_rgb(95, 108, 243),
+            Color32::from_rgb(71, 82, 196),
+            false,
+        )
+    }
+}
+
+pub(crate) fn paint_gradient_rect(
+    painter: &Painter,
+    rect: Rect,
+    corner_radius: impl Into<CornerRadius>,
+    texture: &egui::TextureHandle,
+    stroke: Stroke,
+) {
+    let corner_radius = corner_radius.into();
+    // epaint cannot stroke a `RectShape` that has a fill brush assigned, so
+    // paint the textured fill first and draw the border as a separate shape.
+    let shape = RectShape {
+        rect,
+        corner_radius,
+        fill: Color32::WHITE,
+        stroke: Stroke::NONE,
+        stroke_kind: StrokeKind::Inside,
+        round_to_pixels: None,
+        blur_width: 0.0,
+        brush: Some(Arc::new(Brush {
+            fill_texture_id: texture.id(),
+            uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        })),
+        angle: 0.0,
+    };
+    painter.add(shape);
+    if stroke != Stroke::NONE {
+        painter.rect_stroke(rect, corner_radius, stroke, StrokeKind::Inside);
+    }
+}
+
 fn paint_vertical_fade(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
@@ -60,60 +168,65 @@ fn paint_vertical_fade(painter: &Painter, rect: Rect, top: Color32, bottom: Colo
     painter.add(Shape::mesh(mesh));
 }
 
-/// Vertical ScrollArea with a top shadow when scrolled down (and bottom shadow
-/// when more content remains), so scrolling is obvious like a native sheet.
+/// Vertical ScrollArea with a subtle top/bottom fade when scrolled.
 pub fn scrollable<R>(
     ui: &mut Ui,
     id_salt: egui::Id,
     max_height: f32,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    scrollable_with(ui, id_salt, max_height, false, add_contents)
+    scrollable_show(ui, id_salt, max_height, add_contents).inner
 }
 
 /// Like [`scrollable`], but shrinks to fit its contents when no scrolling is
-/// needed (so no scrollbar or scroll shadow appears for short lists).
+/// needed (so no scrollbar or fade appears for short lists).
 pub fn scrollable_fit<R>(
     ui: &mut Ui,
     id_salt: egui::Id,
     max_height: f32,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    scrollable_with(ui, id_salt, max_height, true, add_contents)
-}
-
-fn scrollable_with<R>(
-    ui: &mut Ui,
-    id_salt: egui::Id,
-    max_height: f32,
-    shrink: bool,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
     let output = egui::ScrollArea::vertical()
         .id_salt(id_salt)
         .max_height(max_height.max(24.0))
-        .auto_shrink([false, shrink])
+        .auto_shrink([false, true])
         .show(ui, add_contents);
+    paint_scroll_fades(ui, &output);
+    output.inner
+}
+
+pub fn scrollable_show<R>(
+    ui: &mut Ui,
+    id_salt: egui::Id,
+    max_height: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let output = egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(max_height.max(24.0))
+        .auto_shrink([false, false])
+        .show(ui, add_contents);
+    paint_scroll_fades(ui, &output);
+    output
+}
+
+fn paint_scroll_fades<R>(ui: &Ui, output: &egui::scroll_area::ScrollAreaOutput<R>) {
     let rect = output.inner_rect;
     let offset = output.state.offset().y;
     let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
     let painter = ui.painter();
     if offset > 0.75 {
-        let height = 22.0f32.min(rect.height() * 0.3);
+        let height = 16.0f32.min(rect.height() * 0.3);
         let top_rect = Rect::from_min_size(rect.min, vec2(rect.width(), height));
         paint_vertical_fade(
             painter,
             top_rect,
-            Color32::from_black_alpha(185),
-            Color32::from_black_alpha(0),
-        );
-        painter.line_segment(
-            [top_rect.left_top(), top_rect.right_top()],
-            Stroke::new(1.0, Color32::from_black_alpha(120)),
+            Color32::from_rgba_unmultiplied_const(22, 28, 40, 210),
+            Color32::from_rgba_unmultiplied_const(22, 28, 40, 0),
         );
     }
     if max_offset - offset > 0.75 {
-        let height = 16.0f32.min(rect.height() * 0.25);
+        let height = 12.0f32.min(rect.height() * 0.25);
         let bottom_rect = Rect::from_min_size(
             pos2(rect.left(), rect.bottom() - height),
             vec2(rect.width(), height),
@@ -121,11 +234,10 @@ fn scrollable_with<R>(
         paint_vertical_fade(
             painter,
             bottom_rect,
-            Color32::from_black_alpha(0),
-            Color32::from_black_alpha(145),
+            Color32::from_rgba_unmultiplied_const(22, 28, 40, 0),
+            Color32::from_rgba_unmultiplied_const(22, 28, 40, 175),
         );
     }
-    output.inner
 }
 
 pub fn setup_style(ctx: &egui::Context) {
@@ -831,48 +943,28 @@ pub fn button_sized(
     };
     let painter = ui.painter();
     let corner = CornerRadius::same(radius);
+    let shadow_color = if style == ButtonStyle::Primary && enabled {
+        Color32::from_rgba_unmultiplied_const(88, 101, 242, if hovered { 78 } else { 60 })
+    } else {
+        Color32::from_black_alpha(55)
+    };
+    painter.add(
+        Shadow {
+            offset: [0, if style == ButtonStyle::Primary { 5 } else { 3 }],
+            blur: if style == ButtonStyle::Primary { 14 } else { 8 },
+            spread: 0,
+            color: shadow_color,
+        }
+        .as_shape(rect, corner),
+    );
     if style == ButtonStyle::Primary && enabled {
-        let base = if hovered {
-            Color32::from_rgb(103, 115, 255)
-        } else {
-            ACCENT
-        };
-        painter.add(
-            Shadow {
-                offset: [0, 5],
-                blur: 14,
-                spread: 0,
-                color: Color32::from_rgba_unmultiplied_const(88, 101, 242, 65),
-            }
-            .as_shape(rect, corner),
-        );
-        painter.rect_filled(rect, corner, base);
-        // Anti-aliased soft top highlight / bottom shade for a gradient feel.
-        painter.rect_filled(
-            Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y)),
-            CornerRadius {
-                nw: radius,
-                ne: radius,
-                sw: 0,
-                se: 0,
-            },
-            Color32::from_white_alpha(if hovered { 24 } else { 16 }),
-        );
-        painter.rect_filled(
-            Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max),
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: radius,
-                se: radius,
-            },
-            Color32::from_black_alpha(18),
-        );
+        let texture = primary_gradient_texture(ui.ctx(), hovered);
+        paint_gradient_rect(painter, rect, corner, &texture, stroke);
     } else {
         painter.rect_filled(rect, corner, fill);
-    }
-    if stroke != Stroke::NONE {
-        painter.rect_stroke(rect, corner, stroke, StrokeKind::Inside);
+        if stroke != Stroke::NONE {
+            painter.rect_stroke(rect, corner, stroke, StrokeKind::Inside);
+        }
     }
     let pos = rect.center() - galley.size() * 0.5;
     painter.galley(pos, galley, color);
@@ -963,6 +1055,15 @@ pub fn labeled_icon_button(
         Stroke::new(1.0, BORDER)
     };
     let painter = ui.painter();
+    painter.add(
+        Shadow {
+            offset: [0, 3],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(50),
+        }
+        .as_shape(rect, CornerRadius::same(18)),
+    );
     painter.rect_filled(rect, CornerRadius::same(18), fill);
     painter.rect_stroke(rect, CornerRadius::same(18), border, StrokeKind::Inside);
     let icon_rect = Rect::from_center_size(
@@ -1099,26 +1200,57 @@ pub fn bottom_nav_button(
 }
 
 pub fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> egui::InnerResponse<()> {
+    let ctx = ui.ctx().clone();
+    let painter = ui.painter().clone();
+    let where_to_put_background = painter.add(Shape::Noop);
     let inner = Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(22)
         .inner_margin(Margin::same(20))
-        .shadow(Shadow {
+        .show(ui, add_contents);
+    let rect = inner.response.rect;
+    if ui.is_rect_visible(rect) {
+        let texture = card_gradient_texture(&ctx);
+        let radius = CornerRadius::same(22);
+        let shadow = Shadow {
             offset: [0, 12],
             blur: 38,
             spread: 0,
-            color: Color32::from_black_alpha(110),
-        })
-        .show(ui, add_contents);
-    let rect = inner.response.rect;
-    let painter = ui.painter();
-    painter.rect_stroke(
-        rect.shrink(1.0),
-        CornerRadius::same(21),
-        Stroke::new(1.0, Color32::from_white_alpha(16)),
-        StrokeKind::Inside,
-    );
+            color: Color32::from_black_alpha(105),
+        }
+        .as_shape(rect, radius);
+        let mut bg = RectShape::new(
+            rect,
+            radius,
+            Color32::WHITE,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        bg.brush = Some(Arc::new(Brush {
+            fill_texture_id: texture.id(),
+            uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        }));
+        let border = Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, BORDER),
+            StrokeKind::Inside,
+        );
+        let highlight = RectShape::new(
+            rect.shrink(1.0),
+            CornerRadius::same(21),
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, Color32::from_white_alpha(14)),
+            StrokeKind::Inside,
+        );
+        painter.set(
+            where_to_put_background,
+            Shape::Vec(vec![
+                Shape::from(shadow),
+                Shape::from(bg),
+                border,
+                Shape::from(highlight),
+            ]),
+        );
+    }
     inner
 }
 
@@ -1180,47 +1312,28 @@ pub fn full_width_button(ui: &mut Ui, label: &str, style: ButtonStyle, enabled: 
         ButtonStyle::Ghost => Stroke::new(1.0, BORDER_STRONG),
     };
     let painter = ui.painter();
+    let corner = CornerRadius::same(19);
+    painter.add(
+        Shadow {
+            offset: [0, if style == ButtonStyle::Primary { 5 } else { 3 }],
+            blur: if style == ButtonStyle::Primary { 14 } else { 8 },
+            spread: 0,
+            color: if style == ButtonStyle::Primary && enabled {
+                Color32::from_rgba_unmultiplied_const(88, 101, 242, if hovered { 78 } else { 60 })
+            } else {
+                Color32::from_black_alpha(55)
+            },
+        }
+        .as_shape(rect, corner),
+    );
     if style == ButtonStyle::Primary && enabled {
-        let base = if hovered {
-            Color32::from_rgb(103, 115, 255)
-        } else {
-            ACCENT
-        };
-        painter.add(
-            Shadow {
-                offset: [0, 5],
-                blur: 14,
-                spread: 0,
-                color: Color32::from_rgba_unmultiplied_const(88, 101, 242, 65),
-            }
-            .as_shape(rect, CornerRadius::same(19)),
-        );
-        painter.rect_filled(rect, CornerRadius::same(19), base);
-        painter.rect_filled(
-            Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y)),
-            CornerRadius {
-                nw: 19,
-                ne: 19,
-                sw: 0,
-                se: 0,
-            },
-            Color32::from_white_alpha(if hovered { 24 } else { 16 }),
-        );
-        painter.rect_filled(
-            Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max),
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: 19,
-                se: 19,
-            },
-            Color32::from_black_alpha(18),
-        );
+        let texture = primary_gradient_texture(ui.ctx(), hovered);
+        paint_gradient_rect(painter, rect, corner, &texture, stroke);
     } else {
-        painter.rect_filled(rect, CornerRadius::same(19), fill);
-    }
-    if stroke != Stroke::NONE {
-        painter.rect_stroke(rect, CornerRadius::same(19), stroke, StrokeKind::Inside);
+        painter.rect_filled(rect, corner, fill);
+        if stroke != Stroke::NONE {
+            painter.rect_stroke(rect, corner, stroke, StrokeKind::Inside);
+        }
     }
     let weight = if style == ButtonStyle::Primary {
         700.0
@@ -1261,6 +1374,19 @@ pub fn page_button(ui: &mut Ui, label: &str, active: bool) -> Response {
     };
     let color = if active { Color32::WHITE } else { MUTED };
     let painter = ui.painter();
+    painter.add(
+        egui::Shadow {
+            offset: [0, 2],
+            blur: 6,
+            spread: 0,
+            color: if active {
+                Color32::from_rgba_unmultiplied_const(88, 101, 242, 62)
+            } else {
+                Color32::from_black_alpha(45)
+            },
+        }
+        .as_shape(rect, CornerRadius::same(10)),
+    );
     painter.rect_filled(rect, CornerRadius::same(10), fill);
     painter.rect_stroke(rect, CornerRadius::same(10), stroke, StrokeKind::Inside);
     let galley = weighted_galley(
@@ -1305,6 +1431,7 @@ pub fn search_input(
                         TextEdit::singleline(value)
                             .id(id)
                             .frame(Frame::NONE)
+                            .align(Align2::LEFT_CENTER)
                             .hint_text(hint)
                             .desired_width((width - 56.0).max(60.0)),
                     )
@@ -1323,9 +1450,13 @@ pub fn text_input(
     width: f32,
     password: bool,
 ) -> Response {
+    let focused = ui.memory(|memory| memory.has_focus(id));
     let frame = Frame::new()
         .fill(INPUT_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(
+            1.0,
+            if focused { ACCENT } else { BORDER_STRONG },
+        ))
         .corner_radius(12)
         .inner_margin(Margin::symmetric(12, 10));
     frame
@@ -1335,6 +1466,7 @@ pub fn text_input(
                 TextEdit::singleline(value)
                     .id(id)
                     .frame(Frame::NONE)
+                    .align(Align2::LEFT_CENTER)
                     .password(password)
                     .hint_text(hint)
                     .desired_width(width),
@@ -1351,9 +1483,13 @@ pub fn multiline_input(
     width: f32,
     rows: usize,
 ) -> Response {
+    let focused = ui.memory(|memory| memory.has_focus(id));
     let frame = Frame::new()
         .fill(INPUT_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(
+            1.0,
+            if focused { ACCENT } else { BORDER_STRONG },
+        ))
         .corner_radius(12)
         .inner_margin(Margin::symmetric(12, 10));
     frame
