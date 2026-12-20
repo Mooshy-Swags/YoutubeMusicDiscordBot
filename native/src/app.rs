@@ -13,7 +13,10 @@ use serde_json::Value;
 use crate::api::{
     ApiClient, ApiError, default_server_url, normalize_server_url, spawn_api, spawn_login, spawn_ws,
 };
-use crate::config::{AppConfig, ConnectionStore, PlaylistSong, PlaylistStore};
+use crate::config::{
+    AppConfig, ConnectionStore, PlaylistSong, PlaylistStore, UI_BASE_SCALE, UI_SIZE_MAX,
+    UI_SIZE_MIN,
+};
 use crate::covers::CoverCache;
 use crate::events::{
     ApiTag, AppEvent, MprisCommand, ResolveTarget, SearchHit, ToastLevel, WsStatus,
@@ -214,7 +217,7 @@ impl App {
             .map(|c| c.server_url.clone())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(default_server_url);
-        let ui_size = connections.ui_size.clamp(0.75, 1.5);
+        let ui_size = connections.ui_size.clamp(UI_SIZE_MIN, UI_SIZE_MAX);
         let playlists = PlaylistStore::load();
         let selected_playlist = playlists
             .playlists
@@ -1190,7 +1193,7 @@ impl App {
             .as_ref()
             .and_then(|s| s.user.as_ref())
             .and_then(|u| u.display_name.clone());
-        let show_topnav = width >= 768.0;
+        let show_topnav = width >= 880.0;
         let tabs = [Tab::Player, Tab::Queue, Tab::Search, Tab::Playlists];
         let badge_for = |tab: Tab| {
             if tab == Tab::Queue && total > 0 {
@@ -1331,7 +1334,7 @@ impl App {
         // Use one stable scale (the explicit UI size setting). The layout is
         // responsive to the window size, so we avoid changing the rasterisation
         // scale on resize, which caused fractional-zoom border pixelation.
-        let desired = self.ui_size.clamp(0.75, 1.5);
+        let desired = (self.ui_size.clamp(UI_SIZE_MIN, UI_SIZE_MAX) * UI_BASE_SCALE).clamp(0.5, 2.25);
         let zoom = ctx.zoom_factor();
         if (desired - zoom).abs() > 0.001 {
             ctx.set_zoom_factor(desired);
@@ -1341,24 +1344,29 @@ impl App {
     }
 
     fn enforce_min_window(&mut self, ctx: &Context) {
+        let ppp = ctx.pixels_per_point().max(0.1);
         let size = ctx.content_rect().size();
-        if size.x <= 1.0 || size.y <= 1.0 {
+        let physical = size * ppp;
+        if physical.x <= 1.0 || physical.y <= 1.0 {
             return;
         }
+        // Keep a sensible minimum physical window size regardless of UI scale.
         let min_width = 720.0;
         let min_height = 600.0;
-        if size.x < min_width - 1.0 || size.y < min_height - 1.0 {
+        if physical.x < min_width - 1.0 || physical.y < min_height - 1.0 {
             let due = self
                 .last_min_resize
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
             if due {
+                let want = vec2(
+                    physical.x.max(min_width) / ppp,
+                    physical.y.max(min_height) / ppp,
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(
-                    min_width, min_height,
+                    min_width / ppp,
+                    min_height / ppp,
                 )));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(
-                    size.x.max(min_width),
-                    size.y.max(min_height),
-                )));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
                 self.last_min_resize = Some(Instant::now());
             }
         } else {
@@ -1472,7 +1480,7 @@ impl eframe::App for App {
         );
 
         let width = ctx.content_rect().width();
-        if width < 768.0 {
+        if width < 880.0 {
             egui::Panel::bottom("bottom-nav")
                 .exact_size(64.0)
                 .show_separator_line(false)

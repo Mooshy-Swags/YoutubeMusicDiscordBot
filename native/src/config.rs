@@ -99,6 +99,12 @@ fn write_private_json(path: &PathBuf, text: &str) {
     }
 }
 
+/// Multiplier between the displayed UI size (where 1.00× is the new default)
+/// and egui's zoom factor.
+pub const UI_BASE_SCALE: f32 = 1.5;
+pub const UI_SIZE_MIN: f32 = 0.5;
+pub const UI_SIZE_MAX: f32 = 1.5;
+
 fn default_ui_size() -> f32 {
     1.0
 }
@@ -111,6 +117,9 @@ pub struct ConnectionStore {
     pub active: Option<String>,
     #[serde(default = "default_ui_size")]
     pub ui_size: f32,
+    /// Version 0 used the old UI-size scale where 1.0 mapped directly to zoom.
+    #[serde(default)]
+    pub ui_scale_version: u32,
 }
 
 impl Default for ConnectionStore {
@@ -119,6 +128,7 @@ impl Default for ConnectionStore {
             connections: Vec::new(),
             active: None,
             ui_size: default_ui_size(),
+            ui_scale_version: 1,
         }
     }
 }
@@ -145,15 +155,26 @@ impl ConnectionStore {
         } else {
             Self::default()
         };
+        let mut changed = false;
+        if store.ui_scale_version < 1 {
+            // Preserve the exact previous visual scale while re-basing the
+            // slider so the old 1.5× becomes the new 1.0×.
+            store.ui_size = if store.ui_size.is_finite() {
+                (store.ui_size / UI_BASE_SCALE).clamp(UI_SIZE_MIN, UI_SIZE_MAX)
+            } else {
+                default_ui_size()
+            };
+            store.ui_scale_version = 1;
+            changed = true;
+        }
         store.ui_size = if store.ui_size.is_finite() {
-            store.ui_size.clamp(0.75, 1.5)
+            store.ui_size.clamp(UI_SIZE_MIN, UI_SIZE_MAX)
         } else {
             default_ui_size()
         };
         store.connections.retain(|config| {
             !config.server_url.trim().is_empty() && !config.token.trim().is_empty()
         });
-        let mut changed = false;
         for config in &mut store.connections {
             if config.session_id.trim().is_empty() {
                 config.session_id = new_session_id();
