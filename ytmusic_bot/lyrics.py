@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from .config import env_float, env_int
+from .config import env_float, env_int, env_str
 from .paths import LYRICS_DIR as _LYRICS_DIR_PATH
 
 LYRICS_DIR = str(_LYRICS_DIR_PATH)
@@ -26,9 +26,11 @@ LYRICS_UPDATE_INTERVAL = env_float("LYRICS_UPDATE_INTERVAL", 1.0, 0.5)
 LYRICS_TIMEOUT = env_int("LYRICS_TIMEOUT", 10, 1)
 LYRICS_REQUEST_INTERVAL = env_float("LYRICS_REQUEST_INTERVAL", 0.75, 0.25)
 LYRICS_OFFSET = env_float("LYRICS_OFFSET", 1.0)
+LYRICS_TRANSLATION_TARGET = env_str("LYRICS_TRANSLATION_TARGET", "en")
 LYRICS_REQUEST_RETRIES = 3
 
 LRCLIB_BASE = "https://lrclib.net/api"
+GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 USER_AGENT = (
     "YouTubeMusicDiscordBot/1.0 "
     "(https://github.com/Mooshy-Swags/YoutubeMusicDiscordBot)"
@@ -60,6 +62,9 @@ class LyricsResult:
     album_name: str = ""
     duration: float = 0.0
     error: bool = False
+    translations: list = field(default_factory=list)
+    translation_target: str = ""
+    provided_translations: list = field(default_factory=list, repr=False, compare=False)
 
 
 def unavailable_result(error=False):
@@ -336,6 +341,172 @@ def to_romaji(text, language=None):
     return to_reading(text, language)
 
 
+_LANGUAGE_CODES = {"japanese": "ja", "chinese": "zh-CN", "korean": "ko"}
+_translation_locks = {}
+
+
+def _translation_target():
+    return (LYRICS_TRANSLATION_TARGET or "en").strip() or "en"
+
+
+def _google_translate_text(text, source, target):
+    global _next_request_at
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    params = urllib.parse.urlencode({
+        "client": "gtx",
+        "sl": source,
+        "tl": target,
+        "dt": "t",
+        "q": text,
+    })
+    request = urllib.request.Request(
+        f"{GOOGLE_TRANSLATE_URL}?{params}",
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    with _request_lock:
+        wait = _next_request_at - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            with urllib.request.urlopen(request, timeout=LYRICS_TIMEOUT) as response:
+                raw = response.read()
+            data = json.loads(raw.decode("utf-8", "replace"))
+            _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+        except Exception as exc:
+            _next_request_at = time.monotonic() + LYRICS_REQUEST_INTERVAL
+            print(f"[lyrics] translation request failed: {exc!r}")
+            return None
+    try:
+        if not isinstance(data, list) or not data or not isinstance(data[0], list):
+            return None
+        return "".join(
+            str(segment[0])
+            for segment in data[0]
+            if isinstance(segment, list) and segment and isinstance(segment[0], str)
+        )
+    except Exception:
+        return None
+
+
+def _translate_lines(texts, source, target):
+    results = [""] * len(texts)
+    pending = [
+        (index, text)
+        for index, text in enumerate(texts)
+        if isinstance(text, str) and text.strip()
+    ]
+    if not pending:
+        return results
+    chunks = []
+    current = []
+    current_len = 0
+    for index, text in pending:
+        if current and current_len + len(text) + 1 > 4000:
+            chunks.append(current)
+            current = []
+            current_len = 0
+        current.append((index, text))
+        current_len += len(text) + 1
+    if current:
+        chunks.append(current)
+    for chunk in chunks:
+        joined = "\n".join(text for _, text in chunk)
+        translated = _google_translate_text(joined, source, target)
+        parts = translated.split("\n") if isinstance(translated, str) else []
+        if len(parts) == len(chunk):
+            for (index, _), part in zip(chunk, parts):
+                results[index] = part.strip()
+        else:
+            for index, text in chunk:
+                single = _google_translate_text(text, source, target)
+                if isinstance(single, str):
+                    results[index] = single.strip()
+    return results
+
+
+def _align_provided_translations(lines, tlyric_text):
+    if not isinstance(tlyric_text, str) or not tlyric_text.strip():
+        return []
+    translated_lines = parse_lrc(tlyric_text)
+    if not translated_lines:
+        return []
+    aligned = []
+    used = set()
+    for line in lines:
+        best_index = None
+        best_delta = None
+        for index, translated in enumerate(translated_lines):
+            if index in used:
+                continue
+            delta = abs(translated.time - line.time)
+            if delta <= 0.35 and (best_delta is None or delta < best_delta):
+                best_index = index
+                best_delta = delta
+        if best_index is None:
+            aligned.append("")
+        else:
+            used.add(best_index)
+            aligned.append(translated_lines[best_index].text)
+    if not any(aligned) and len(translated_lines) == len(lines):
+        return [translated.text for translated in translated_lines]
+    return aligned
+
+
+def needs_translation(result, song=None):
+    if result is None or result.status != "ready" or not result.lines:
+        return False
+    return getattr(result, "translation_target", "") != _translation_target()
+
+
+def ensure_translations(result, song=None):
+    """Populate result.translations for the configured target language.
+
+    Prefers a translation supplied by the lyrics source (NetEase tlyric) when
+    translating to Chinese, otherwise uses the online translator and falls
+    back to the supplied translation if the translator is unavailable.
+    """
+    if result is None or result.status != "ready" or not result.lines:
+        return False
+    target = _translation_target()
+    if getattr(result, "translation_target", "") == target:
+        return False
+    lock_key = song.get("song_id") if isinstance(song, dict) else id(result)
+    lock = _translation_locks.setdefault(lock_key, threading.Lock())
+    with lock:
+        if getattr(result, "translation_target", "") == target:
+            return False
+        language = detect_lyrics_language(result.lines)
+        if language is None and isinstance(song, dict):
+            metadata = " ".join(
+                str(song.get(key) or "")
+                for key in ("song_name", "song_artist", "song_album", "song_track")
+            )
+            language = detect_text_language(metadata)
+        source = _LANGUAGE_CODES.get(language or "")
+        if not source or source.split("-")[0].lower() == target.split("-")[0].lower():
+            result.translations = []
+            result.translation_target = target
+            return False
+        provided = [
+            str(text or "")
+            for text in (getattr(result, "provided_translations", []) or [])
+        ]
+        if len(provided) != len(result.lines):
+            provided = []
+        if target.lower().startswith("zh") and any(provided):
+            translations = provided
+        else:
+            translations = _translate_lines(
+                [line.text for line in result.lines], source, target
+            )
+            if not any(translations) and any(provided):
+                translations = provided
+        result.translations = [str(text or "").strip() for text in translations]
+        result.translation_target = target
+        return any(result.translations)
+
+
 def _clip_field(text, limit=FIELD_LIMIT):
     """Clip rendered lyrics to Discord's field limit without breaking bold."""
     if len(text) <= limit:
@@ -369,7 +540,8 @@ def _render_line(text, active):
     return f"**{escaped}**" if active else escaped
 
 
-def render_window(lines, elapsed, song_duration=None, window_lines=None):
+def render_window(lines, elapsed, song_duration=None, window_lines=None,
+                  show_translation=False, translations=None):
     """Render the line window around elapsed, bolding the active line."""
     if not lines:
         return ""
@@ -396,10 +568,14 @@ def render_window(lines, elapsed, song_duration=None, window_lines=None):
     for j in range(start, end):
         line = lines[j]
         active = j == index
-        reading = to_reading(line.text, language)
+        secondary = None
+        if show_translation and translations and j < len(translations):
+            secondary = translations[j]
+        if not secondary:
+            secondary = to_reading(line.text, language)
         group = []
-        if reading:
-            group.append(_render_line(reading, active))
+        if secondary:
+            group.append(_render_line(secondary, active))
         group.append(_render_line(line.text, active))
         groups.append(group)
     rendered = []
@@ -410,7 +586,7 @@ def render_window(lines, elapsed, song_duration=None, window_lines=None):
     return _clip_field("\n".join(rendered))
 
 
-def render_field(result, elapsed, duration=None):
+def render_field(result, elapsed, duration=None, show_translation=False):
     """Return the value for the Lyrics field based on the current state."""
     if result is None:
         return LOADING_TEXT
@@ -419,8 +595,13 @@ def render_field(result, elapsed, duration=None):
     if result.status == "instrumental":
         return INSTRUMENTAL_TEXT
     if result.status == "ready" and result.lines:
-        return (render_window(result.lines, elapsed + LYRICS_OFFSET, duration)
-                or UNAVAILABLE_TEXT)
+        return (render_window(
+            result.lines,
+            elapsed + LYRICS_OFFSET,
+            duration,
+            show_translation=show_translation,
+            translations=getattr(result, "translations", None),
+        ) or UNAVAILABLE_TEXT)
     return UNAVAILABLE_TEXT
 
 
@@ -455,6 +636,8 @@ def save_lyrics(song_id, result):
         "instrumental": bool(result.instrumental),
         "synced_lyrics": result.synced_lyrics,
         "plain_lyrics": result.plain_lyrics,
+        "translations": list(getattr(result, "translations", []) or []),
+        "translation_target": str(getattr(result, "translation_target", "") or ""),
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     tmp = path + ".tmp"
@@ -498,6 +681,17 @@ def load_lyrics(song_id):
         status = "ready"
     else:
         return None
+    raw_translations = data.get("translations")
+    translations = []
+    if isinstance(raw_translations, list):
+        translations = [
+            text if isinstance(text, str) else ""
+            for text in raw_translations
+        ]
+    if len(translations) < len(lines):
+        translations.extend([""] * (len(lines) - len(translations)))
+    elif len(translations) > len(lines):
+        translations = translations[:len(lines)]
     return LyricsResult(
         status=status,
         lines=lines,
@@ -509,6 +703,8 @@ def load_lyrics(song_id):
         artist_name=str(data.get("artist_name") or ""),
         album_name=str(data.get("album_name") or ""),
         duration=_to_float(data.get("duration")),
+        translations=translations,
+        translation_target=str(data.get("translation_target") or ""),
     )
 
 
@@ -1315,9 +1511,18 @@ def _lookup_netease_sync(song):
         ):
             return _netease_result(candidate, "instrumental")
         if lines:
-            return _netease_result(
+            result = _netease_result(
                 candidate, "ready", lines=lines, synced=cleaned
             )
+            tlyric_block = data.get("tlyric") if isinstance(data, dict) else None
+            tlyric = (
+                tlyric_block.get("lyric")
+                if isinstance(tlyric_block, dict) else ""
+            )
+            result.provided_translations = _align_provided_translations(
+                lines, tlyric
+            )
+            return result
     return None
 
 
@@ -1333,6 +1538,11 @@ def lookup_lyrics(song):
             print(f"[lyrics] NetEase lookup error: {exc!r}")
             result = None
         if result is not None and result.status in ("ready", "instrumental"):
+            if result.status == "ready":
+                try:
+                    ensure_translations(result, song)
+                except Exception as exc:
+                    print(f"[lyrics] translation error: {exc!r}")
             save_lyrics(song.get("song_id") if isinstance(song, dict) else None, result)
             return result
     try:
@@ -1351,6 +1561,11 @@ def lookup_lyrics(song):
             )
         return unavailable_result()
     if result.status in ("ready", "instrumental"):
+        if result.status == "ready":
+            try:
+                ensure_translations(result, song)
+            except Exception as exc:
+                print(f"[lyrics] translation error: {exc!r}")
         save_lyrics(song.get("song_id") if isinstance(song, dict) else None, result)
     return result
 

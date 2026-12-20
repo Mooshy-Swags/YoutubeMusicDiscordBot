@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LyricsState, State } from '../types';
-import { LyricsIcon } from './Icons';
+import { LyricsIcon, TranslateIcon } from './Icons';
 
 interface Props {
   state: State;
@@ -40,7 +40,33 @@ export function Lyrics({ state, elapsed, onSeek, onEnable }: Props) {
   const scrollBehaviorRef = useRef<ScrollBehavior>('auto');
   const resumeTimerRef = useRef<number | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [showTranslation, setShowTranslation] = useState(() => {
+    try {
+      return localStorage.getItem('ytm.remote.lyricsDisplay') === 'translation';
+    } catch {
+      return false;
+    }
+  });
   const canSeek = state.voice !== null && state.status !== 'idle';
+  const hasTranslations =
+    lyrics.status === 'ready' &&
+    lyrics.lines.some((line) => Boolean(line.translation));
+  const translationMode = showTranslation && hasTranslations;
+
+  const toggleTranslation = () => {
+    setShowTranslation((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem(
+          'ytm.remote.lyricsDisplay',
+          next ? 'translation' : 'reading',
+        );
+      } catch {
+        // Storage may be unavailable; keep the toggle for this session.
+      }
+      return next;
+    });
+  };
 
   const clearResumeTimer = () => {
     if (resumeTimerRef.current !== null) {
@@ -112,11 +138,32 @@ export function Lyrics({ state, elapsed, onSeek, onEnable }: Props) {
           <LyricsIcon size={18} />
           Lyrics
         </h2>
-        {lyrics.status === 'ready' && (
-          <span className="card-sub">
-            {lyrics.lines.length} line{lyrics.lines.length === 1 ? '' : 's'}
-          </span>
-        )}
+        <div className="lyrics-header-actions">
+          {lyrics.status === 'ready' && (
+            <span className="card-sub">
+              {lyrics.lines.length} line{lyrics.lines.length === 1 ? '' : 's'}
+            </span>
+          )}
+          {hasSong && lyrics.status === 'ready' && (
+            <button
+              type="button"
+              className={`lyrics-translate-btn ${translationMode ? 'is-active' : ''}`}
+              onClick={toggleTranslation}
+              disabled={!hasTranslations}
+              aria-pressed={translationMode}
+              title={
+                hasTranslations
+                  ? translationMode
+                    ? 'Show readings instead of translations'
+                    : 'Show translations instead of readings'
+                  : 'No translation available for this song'
+              }
+            >
+              <TranslateIcon size={14} />
+              <span>Translation</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="lyrics-body">
@@ -177,6 +224,9 @@ export function Lyrics({ state, elapsed, onSeek, onEnable }: Props) {
               {lyrics.lines.map((line, index) => {
                 const active = index === activeIndex;
                 const offset = lyrics.offset ?? 0;
+                const secondary = translationMode
+                  ? line.translation || line.romaji
+                  : line.romaji;
                 return (
                   <button
                     key={`${index}-${line.time}`}
@@ -192,8 +242,8 @@ export function Lyrics({ state, elapsed, onSeek, onEnable }: Props) {
                     onClick={() => onSeek(Math.max(0, line.time - offset))}
                     title={canSeek ? 'Jump to this line' : undefined}
                   >
-                    {line.romaji && (
-                      <span className="lyric-romaji">{line.romaji}</span>
+                    {secondary && (
+                      <span className="lyric-romaji">{secondary}</span>
                     )}
                     <span className="lyric-text">
                       {line.words && line.words.length > 0

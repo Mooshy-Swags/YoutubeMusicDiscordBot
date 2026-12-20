@@ -261,6 +261,18 @@ export function YoutubeIcon(props: IconProps) {
   );
 }
 
+export function TranslateIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 5.5h9" />
+      <path d="M8.5 5.5c0 4-2.5 7-4.5 8" />
+      <path d="M5.5 9.5c1.5 2.5 3.5 4.5 6 6" />
+      <path d="m13.5 19 3.5-9 3.5 9" />
+      <path d="M14.7 16h4.6" />
+    </svg>
+  );
+}
+
 export function MusicIcon(props: IconProps) {
   return (
     <svg {...base(props)}>

@@ -338,6 +338,7 @@ clamped to their allowed range).
 | `LYRICS_REQUEST_INTERVAL` | `0.75` | Minimum seconds between lyrics requests (min 0.25); requests are serialized and retried on HTTP 429/5xx |
 | `LYRICS_OFFSET` | `1.0` | Seconds added to playback time when syncing lyrics in Discord; positive highlights lines earlier, negative delays them (decimals allowed, e.g. `-1.0`, `1.5`) |
 | `APP_LYRICS_OFFSET` | `0.0` | Separate lyric sync offset for the local app's lyrics feed (same sign rules as `LYRICS_OFFSET`) |
+| `LYRICS_TRANSLATION_TARGET` | `en` | Target language for the translation button (e.g. `en`, `zh-CN`, `ko`, `ja`) |
 
 The `📜` button next to the loop toggle enables live lyrics for the Discord
 panel. Synced lyrics are cached per song in `data/lyrics_cache/` and reused
@@ -350,7 +351,13 @@ Japanese romaji via `pykakasi`, Hanyu Pinyin with tone marks via `pypinyin`,
 and Revised Romanization via `korean-romanizer`. The script is detected from
 the lyrics themselves (presence of kana ⇒ Japanese, Hangul ⇒ Korean,
 otherwise Han characters ⇒ Chinese; a song-level language disambiguates
-kanji-only Japanese lines), and both lines are bolded together when active. Every lyric line is
+kanji-only Japanese lines), and both lines are bolded together when active.
+A **🌐** button on the Discord panel and a **Translation** button in the app
+switch the secondary lyric line from readings to translations. Translations
+prefer a translation supplied by the lyrics source (NetEase's `tlyric`) when
+translating to Chinese, otherwise use Google Translate's public web endpoint
+to `LYRICS_TRANSLATION_TARGET`, falling back to the supplied translation if
+the translator is unavailable; results are cached per song. Every lyric line is
 separated by a blank line in all songs, while each romaji/Japanese pair stays
 grouped together. Use `/refreshlyrics` to ignore cached files and force a fresh
 lookup for every queue song. Removed songs lose their cached lyrics when

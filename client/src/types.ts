@@ -40,6 +40,7 @@ export interface LyricsLine {
   time: number;
   text: string;
   romaji: string | null;
+  translation?: string | null;
   words?: LyricWord[];
 }
 

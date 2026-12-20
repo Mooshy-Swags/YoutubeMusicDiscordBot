@@ -34,6 +34,10 @@ class ControlView(discord.ui.View):
                 child.style = (discord.ButtonStyle.primary
                                if player.lyrics_enabled
                                else discord.ButtonStyle.secondary)
+            elif child.custom_id == "translation":
+                child.style = (discord.ButtonStyle.primary
+                               if player.translation_enabled
+                               else discord.ButtonStyle.secondary)
 
     @discord.ui.button(emoji="⏮", custom_id="previous", style=discord.ButtonStyle.secondary)
     async def previous(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -152,6 +156,12 @@ class ControlView(discord.ui.View):
     async def lyrics(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer()
         await player.toggle_lyrics()
+        await player.refresh_panel()
+
+    @discord.ui.button(emoji="🌐", custom_id="translation", style=discord.ButtonStyle.secondary)
+    async def translation(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        player.toggle_translation()
         await player.refresh_panel()
 
 

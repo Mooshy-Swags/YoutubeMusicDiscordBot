@@ -978,6 +978,41 @@ code {
   color: inherit;
 }
 
+.lyrics-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.lyrics-translate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 10px 5px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  white-space: nowrap;
+}
+
+.lyrics-translate-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.lyrics-translate-btn.is-active {
+  color: var(--accent);
+  border-color: rgba(88, 101, 242, 0.45);
+  background: var(--accent-soft);
+}
+
 .lyric-romaji {
   font-size: 0.8em;
   font-weight: 500;

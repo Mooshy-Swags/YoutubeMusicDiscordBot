@@ -87,6 +87,26 @@ async def _fetch(song, song_id, generation):
     events.notify_state()
 
 
+async def _fetch_translations(result, song, song_id, generation):
+    global _result
+    try:
+        changed = await asyncio.to_thread(
+            lyrics_lib.ensure_translations, result, song
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[api/lyrics] translation failed: {exc!r}")
+        return
+    if generation != _generation or _song_id != song_id:
+        return
+    lyrics_lib.save_lyrics(song_id, result)
+    if changed:
+        _display_cache["key"] = None
+        _display_cache["lines"] = []
+        events.notify_state()
+
+
 def prepare(song):
     """Ensure lyrics for the given song are loaded or being fetched."""
     global _song_id, _result, _loading, _task, _generation
@@ -99,6 +119,11 @@ def prepare(song):
     cached = lyrics_lib.load_lyrics(song_id)
     if cached is not None:
         _result = cached
+        if lyrics_lib.needs_translation(cached, song):
+            generation = _generation
+            _task = asyncio.create_task(
+                _fetch_translations(cached, song, song_id, generation)
+            )
         return
     _loading = True
     generation = _generation
@@ -180,10 +205,17 @@ def _render_lines(result, song_id):
                     "end": round(cursor + span, 3),
                 })
                 cursor += span
+            translations = getattr(result, "translations", None) or []
+            translation = (
+                translations[index]
+                if index < len(translations) and translations[index]
+                else None
+            )
             rendered.append({
                 "time": start,
                 "text": line.text,
                 "romaji": lyrics_lib.to_reading(line.text, language) or None,
+                "translation": translation,
                 "words": words,
             })
         _display_cache["key"] = key

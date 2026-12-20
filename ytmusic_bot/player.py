@@ -51,10 +51,12 @@ LOOP_SINGLE = 2
 loop_mode = LOOP_NONE
 
 lyrics_enabled = False
+translation_enabled = False
 _lyrics_song_id = None
 _lyrics_result = None
 _lyrics_loading = False
 _lyrics_task = None
+_translation_task = None
 _last_panel_signature = None
 _prefetch_tasks = set()
 _prefetch_song_ids = set()
@@ -70,6 +72,7 @@ def save_state():
         "queue_page": queue_page,
         "loop_mode": loop_mode,
         "lyrics_enabled": lyrics_enabled,
+        "translation_enabled": translation_enabled,
     }
     tmp = PLAYER_STATE + ".tmp"
     try:
@@ -86,7 +89,7 @@ def save_state():
 def load_state():
     global _saved_channel_id, _saved_panel_message_id, _saved_queue_message_id
     global _saved_voice_channel_id
-    global queue_page, loop_mode, lyrics_enabled
+    global queue_page, loop_mode, lyrics_enabled, translation_enabled
     try:
         with open(PLAYER_STATE, "r") as f:
             data = json.load(f)
@@ -115,6 +118,9 @@ def load_state():
     enabled = data.get("lyrics_enabled")
     if isinstance(enabled, bool):
         lyrics_enabled = enabled
+    translate = data.get("translation_enabled")
+    if isinstance(translate, bool):
+        translation_enabled = translate
 
 
 def set_bot(bot):
@@ -246,12 +252,40 @@ def _cancel_lyrics_task():
     _lyrics_task = None
 
 
+def _cancel_translation_task():
+    global _translation_task
+    if _translation_task is not None and not _translation_task.done():
+        _translation_task.cancel()
+    _translation_task = None
+
+
 def _clear_lyrics():
     global _lyrics_song_id, _lyrics_result, _lyrics_loading
     _cancel_lyrics_task()
+    _cancel_translation_task()
     _lyrics_song_id = None
     _lyrics_result = None
     _lyrics_loading = False
+
+
+async def _fetch_translations(result, song, song_id):
+    try:
+        changed = await asyncio.to_thread(
+            lyrics_lib.ensure_translations, result, song
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        print(f"[player] translation error: {e!r}")
+        return
+    if _lyrics_song_id != song_id or _lyrics_result is not result:
+        return
+    lyrics_lib.save_lyrics(song_id, result)
+    if changed:
+        try:
+            await refresh_panel()
+        except Exception as e:
+            print(f"[player] translation refresh error: {e!r}")
 
 
 async def _fetch_lyrics_for(song, song_id):
@@ -275,7 +309,9 @@ async def _fetch_lyrics_for(song, song_id):
 
 def prepare_lyrics(song):
     global _lyrics_song_id, _lyrics_result, _lyrics_loading, _lyrics_task
+    global _translation_task
     _cancel_lyrics_task()
+    _cancel_translation_task()
     song_id = song.get("song_id") if isinstance(song, dict) else None
     _lyrics_song_id = song_id
     _lyrics_result = None
@@ -285,6 +321,10 @@ def prepare_lyrics(song):
     cached = lyrics_lib.load_lyrics(song_id)
     if cached is not None:
         _lyrics_result = cached
+        if lyrics_lib.needs_translation(cached, song):
+            _translation_task = asyncio.create_task(
+                _fetch_translations(cached, song, song_id)
+            )
         return
     _lyrics_loading = True
     _lyrics_task = asyncio.create_task(_fetch_lyrics_for(song, song_id))
@@ -300,6 +340,13 @@ async def toggle_lyrics():
     else:
         _clear_lyrics()
     return lyrics_enabled
+
+
+def toggle_translation():
+    global translation_enabled
+    translation_enabled = not translation_enabled
+    save_state()
+    return translation_enabled
 
 
 async def apply_refreshed_lyrics(song_id, result):
@@ -516,7 +563,10 @@ def build_panel_embed():
             lyrics_text = lyrics_lib.LOADING_TEXT
         elif _lyrics_result is not None:
             lyrics_text = lyrics_lib.render_field(
-                _lyrics_result, _elapsed(), song.get("song_duration")
+                _lyrics_result,
+                _elapsed(),
+                song.get("song_duration"),
+                show_translation=translation_enabled,
             )
         else:
             lyrics_text = lyrics_lib.UNAVAILABLE_TEXT
