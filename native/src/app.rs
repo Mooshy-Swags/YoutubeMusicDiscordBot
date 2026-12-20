@@ -1541,13 +1541,27 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
         }
+        if ctx.input(|input| input.viewport().close_requested())
+            && !self.quitting
+            && self.tray_update.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.key_pressed(egui::Key::Q) && i.modifiers.command) {
-            self.quitting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.tray_update.is_some() {
+                // Ctrl+Q closes the window to the tray; use Quit in the tray
+                // menu to fully exit the app.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ctx.request_repaint();
+            } else {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         self.enforce_min_window(&ctx);
         self.apply_auto_scale(&ctx);
