@@ -11,7 +11,7 @@ use egui::{
 use crate::app::{App, ModalState, Tab};
 use crate::config::PlaylistSong;
 use crate::events::ApiTag;
-use crate::models::{State, format_time, loop_label};
+use crate::models::{LyricsLine, State, format_time, loop_label};
 use crate::widgets::{self, ACCENT, ACCENT_LIGHT, ButtonStyle, Icon, MUTED, MUTED_2, TEXT, button};
 
 impl App {
@@ -534,14 +534,25 @@ impl App {
                                 );
                             }
                             let size = 15.0 + (17.5 - 15.0) * active_anim;
-                            if !line.words.is_empty() && active_anim > 0.001 {
+                            let local_tokens = if active_anim > 0.001 {
+                                local_lyric_tokens(
+                                    line,
+                                    lines,
+                                    index,
+                                    self.lyrics_per_char_cjk,
+                                    self.lyrics_letter_by_letter,
+                                )
+                            } else {
+                                Vec::new()
+                            };
+                            if !local_tokens.is_empty() {
                                 let mut job = LayoutJob::default();
                                 job.wrap.max_width = ui.available_width().max(40.0);
                                 let upcoming = Color32::from_rgba_unmultiplied(255, 255, 255, 122);
                                 let fade = 0.10;
                                 let mut char_cursor = 0usize;
                                 let mut current_range: Option<(usize, usize)> = None;
-                                for word in &line.words {
+                                for word in &local_tokens {
                                     let chars = word.text.chars().count();
                                     if position >= word.start && position < word.end {
                                         current_range = Some((char_cursor, char_cursor + chars));
@@ -659,6 +670,147 @@ impl App {
             }
         });
     }
+}
+
+struct LocalLyricToken {
+    text: String,
+    start: f64,
+    end: f64,
+}
+
+fn has_cjk_text(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x3040..=0x309F
+                | 0x30A0..=0x30FF
+                | 0x31F0..=0x31FF
+                | 0xFF66..=0xFF9D
+                | 0x1100..=0x11FF
+                | 0x3130..=0x318F
+                | 0xAC00..=0xD7A3
+                | 0xA960..=0xA97F
+                | 0xD7B0..=0xD7FF
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+        )
+    })
+}
+
+fn split_lyric_char_tokens(text: &str) -> Vec<String> {
+    text.chars().map(|ch| ch.to_string()).collect()
+}
+
+fn split_lyric_word_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut saw_non_space = false;
+    let mut pending_break = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            current.push(ch);
+            if saw_non_space {
+                pending_break = true;
+            }
+        } else {
+            if pending_break && !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+                pending_break = false;
+            }
+            current.push(ch);
+            saw_non_space = true;
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn local_lyric_tokens(
+    line: &LyricsLine,
+    lines: &[LyricsLine],
+    index: usize,
+    per_char_cjk: bool,
+    all_chars: bool,
+) -> Vec<LocalLyricToken> {
+    let Some(line_end) = line.words.iter().map(|word| word.end).fold(None, |acc: Option<f64>, end| {
+        Some(acc.map_or(end, |value| value.max(end)))
+    }) else {
+        // Fall through to timestamp-based timing below.
+        return fallback_lyric_tokens(line, lines, index, per_char_cjk, all_chars);
+    };
+    if line_end <= line.time + 0.01 {
+        return fallback_lyric_tokens(line, lines, index, per_char_cjk, all_chars);
+    }
+    let duration = (line_end - line.time).max(0.25);
+    build_local_tokens(line, duration, per_char_cjk, all_chars)
+}
+
+fn fallback_lyric_tokens(
+    line: &LyricsLine,
+    lines: &[LyricsLine],
+    index: usize,
+    per_char_cjk: bool,
+    all_chars: bool,
+) -> Vec<LocalLyricToken> {
+    let start = line.time;
+    let visible = (line.text.trim().chars().count() as f64).max(1.0);
+    let next_time = lines
+        .iter()
+        .skip(index + 1)
+        .find(|later| later.time > start + 0.05)
+        .map(|later| later.time);
+    let duration = if let Some(next_time) = next_time {
+        let gap = (next_time - start).max(0.1);
+        if gap / visible <= 0.45 {
+            gap
+        } else {
+            (visible * 0.22).min(gap).max(1.0)
+        }
+    } else {
+        (visible * 0.22).max(1.0)
+    }
+    .max(0.25);
+    build_local_tokens(line, duration, per_char_cjk, all_chars)
+}
+
+fn build_local_tokens(
+    line: &LyricsLine,
+    duration: f64,
+    per_char_cjk: bool,
+    all_chars: bool,
+) -> Vec<LocalLyricToken> {
+    if line.text.is_empty() {
+        return Vec::new();
+    }
+    let per_char = all_chars || (per_char_cjk && has_cjk_text(&line.text));
+    let texts = if per_char {
+        split_lyric_char_tokens(&line.text)
+    } else {
+        split_lyric_word_tokens(&line.text)
+    };
+    let weights: Vec<f64> = texts
+        .iter()
+        .map(|text| {
+            (text.chars().filter(|ch| !ch.is_whitespace()).count() as f64).max(1.0)
+        })
+        .collect();
+    let total: f64 = weights.iter().sum::<f64>().max(1.0);
+    let mut cursor = line.time;
+    let mut tokens = Vec::with_capacity(texts.len());
+    for (text, weight) in texts.into_iter().zip(weights) {
+        let span = duration * (weight / total);
+        let end = cursor + span;
+        tokens.push(LocalLyricToken {
+            text,
+            start: cursor,
+            end,
+        });
+        cursor = end;
+    }
+    tokens
 }
 
 fn glyph_range_rect(galley: &egui::Galley, start_char: usize, end_char: usize) -> Option<egui::Rect> {

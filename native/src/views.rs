@@ -630,6 +630,36 @@ impl App {
                         }
                     });
                 ui.add_space(8.0);
+                ui.label(RichText::new("Lyrics highlighting").size(12.0).color(MUTED));
+                let mut per_char_cjk = self.lyrics_per_char_cjk;
+                if ui
+                    .checkbox(
+                        &mut per_char_cjk,
+                        RichText::new("Per-character CJK lyrics").size(13.0).color(TEXT),
+                    )
+                    .changed()
+                {
+                    self.lyrics_per_char_cjk = per_char_cjk;
+                    self.connections.lyrics_per_char_cjk = per_char_cjk;
+                    self.connections.save();
+                    ctx.request_repaint();
+                }
+                let mut letter_by_letter = self.lyrics_letter_by_letter;
+                if ui
+                    .checkbox(
+                        &mut letter_by_letter,
+                        RichText::new("Letter-by-letter for all languages")
+                            .size(13.0)
+                            .color(TEXT),
+                    )
+                    .changed()
+                {
+                    self.lyrics_letter_by_letter = letter_by_letter;
+                    self.connections.lyrics_letter_by_letter = letter_by_letter;
+                    self.connections.save();
+                    ctx.request_repaint();
+                }
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         vec2(110.0, 20.0),

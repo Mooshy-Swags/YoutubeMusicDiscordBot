@@ -129,6 +129,10 @@ pub struct ConnectionStore {
     pub ui_scale_version: u32,
     #[serde(default = "default_undo_toast_seconds")]
     pub undo_toast_seconds: f32,
+    #[serde(default = "default_true")]
+    pub lyrics_per_char_cjk: bool,
+    #[serde(default)]
+    pub lyrics_letter_by_letter: bool,
 }
 
 impl Default for ConnectionStore {
@@ -139,6 +143,8 @@ impl Default for ConnectionStore {
             ui_size: default_ui_size(),
             ui_scale_version: 1,
             undo_toast_seconds: default_undo_toast_seconds(),
+            lyrics_per_char_cjk: true,
+            lyrics_letter_by_letter: false,
         }
     }
 }

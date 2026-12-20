@@ -172,6 +172,8 @@ pub struct App {
 
     pub(crate) show_settings: bool,
     pub(crate) undo_toast_seconds: f32,
+    pub(crate) lyrics_per_char_cjk: bool,
+    pub(crate) lyrics_letter_by_letter: bool,
     pub(crate) scrub_position: Option<f64>,
 
     pub(crate) lyrics_auto_scroll: bool,
@@ -240,6 +242,8 @@ impl App {
         let undo_toast_seconds = connections
             .undo_toast_seconds
             .clamp(UNDO_TOAST_MIN, UNDO_TOAST_MAX);
+        let lyrics_per_char_cjk = connections.lyrics_per_char_cjk;
+        let lyrics_letter_by_letter = connections.lyrics_letter_by_letter;
         let mpris_update = Some(crate::mpris::start(tx.clone(), cc.egui_ctx.clone()));
         let tray_update = crate::tray::start(tx.clone());
         let mut app = Self {
@@ -269,6 +273,8 @@ impl App {
             pref_lyrics_translation,
             show_settings: false,
             undo_toast_seconds,
+            lyrics_per_char_cjk,
+            lyrics_letter_by_letter,
             scrub_position: None,
             lyrics_auto_scroll: true,
             lyrics_resume_at: None,
