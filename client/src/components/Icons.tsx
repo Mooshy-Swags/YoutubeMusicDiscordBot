@@ -56,7 +56,7 @@ export function Rewind15Icon(props: IconProps) {
   return (
     <svg {...base(props)}>
       <path d="M4.5 8.5V4.8" />
-      <path d="M4.7 8.1A8 8 0 1 1 4 12" />
+      <path d="M4.7 8.1A8 8 0 1 1 4.68 14.7" />
       <text
         x="12"
         y="14"
@@ -76,7 +76,7 @@ export function Forward15Icon(props: IconProps) {
   return (
     <svg {...base(props)}>
       <path d="M19.5 8.5V4.8" />
-      <path d="M19.3 8.1A8 8 0 1 0 20 12" />
+      <path d="M19.3 8.1A8 8 0 1 0 19.32 14.7" />
       <text
         x="12"
         y="14"

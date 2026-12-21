@@ -614,7 +614,7 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let center_y = 11.419_289f32;
             let radius = 8.0f32;
             let start_angle = -2.713_747_5f32;
-            let end_angle = 3.068_939_9f32;
+            let end_angle = 2.72f32;
             let steps = 64usize;
             let mut points = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
@@ -798,7 +798,7 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             triangle(
                 painter,
                 rect,
-                [(0.67, 0.43), (0.67, 0.81), (0.85, 0.62)],
+                [(0.465, 0.55), (0.465, 0.93), (0.645, 0.74)],
                 color,
             );
         }
