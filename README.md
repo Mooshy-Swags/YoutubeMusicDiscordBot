@@ -19,10 +19,11 @@ the same queue and player state as the Discord commands.
   with the same visual style and player/queue/search/lyrics features, plus a
   local **Playlists** tab. Playlists store each song's YouTube ID, title,
   artist and cover art locally; build them with yt-dlp metadata searches
-  (no audio download), from the queue/now playing, from a YouTube playlist URL,
-  or from an ID chain. Load a playlist onto the bot (replace or append), and
-  export/import as the same comma-separated ID chain used by `/play`. Includes
-  MPRIS and Caelestia `.lrc` export.
+  (no audio download), from the queue, from a YouTube playlist URL, or from an
+  ID chain. Load a playlist onto the bot (replace or append), and export/import
+  as the same comma-separated ID chain used by `/play`. Includes MPRIS,
+  Caelestia `.lrc` export, tray close-to-tray, safe download interjection and
+  Linux music-app desktop registration.
 - **Electron desktop app (`desktop/`):** wrapper around the same web UI with a
   system-tray mode, MPRIS media integration (media keys/widgets, `playerctl`)
   and local `.lrc` export for desktop lyric systems such as Caelestia.
@@ -88,19 +89,32 @@ Log in with the master password from step 1. On the login screen,
 
 #### Native Rust app (recommended, lightweight)
 
-Requires Rust and `yt-dlp` on `PATH` (for local playlist searches/imports):
+Requires Rust 1.85+ (`rustup` via <https://rustup.rs>) and `yt-dlp` on `PATH`
+(for local searches and YouTube playlist imports), plus a Linux desktop
+session with OpenGL and either X11 or Wayland. D-Bus is optional for MPRIS/tray
+integration.
 
 ```bash
+# install Rust once, if needed:
+# curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
 cd native
-./install.sh             # builds release, installs launcher + app-menu entry
+./install.sh             # builds release, installs binary + launcher/app-menu entry
 discord-music-remote-native
 ```
 
-Open **Discord Music Remote (Native)** or run `discord-music-remote-native`.
+`./install.sh` installs the binary under
+`~/.local/share/discord-music-remote-native/`, links
+`~/.local/bin/discord-music-remote-native`, installs the icon, and writes an
+app-menu entry registered as a music application (`AudioVideo;Audio;Player;Music`).
+Open **Discord Music Remote (Native)** from your launcher or run
+`discord-music-remote-native`.
+
 On first launch enter the server address (`http://<tailscale-ip>:8765` or your
 `https://…ts.net` URL) and the master password. Local playlists live in
-`~/.local/share/discord-music-remote-native/playlists.json`; see
-[`native/README.md`](native/README.md) for details.
+`~/.local/share/discord-music-remote-native/playlists.json` (override with
+`DISCORD_MUSIC_NATIVE_DATA_DIR`); see [`native/README.md`](native/README.md)
+for full feature and build details.
 
 #### Electron wrapper
 
@@ -264,31 +278,54 @@ Development: run `npm run dev` in `client/` (Vite proxies `/api` to
 ### Native desktop app (Linux, Rust)
 
 The Rust client in `native/` (see [`native/README.md`](native/README.md)) is a
-lightweight native replacement for the Electron wrapper and matches the same
+lightweight native alternative to the Electron wrapper and matches the same
 visual style and functionality:
 
-- Player, queue, search/prompt dialogs, live lyrics with readings/translations
-  and word-by-word highlighting, settings, toasts and reconnect handling.
-  Multiple saved server connections can be switched from the topbar/Settings
-  dropdown or added with **Add new connection…**; search results are fetched
-  locally with `yt-dlp` before queueing a video for the bot to download. Inter
-  is bundled with the app, and the queue/playlist lists support drag-and-drop
-  reordering.
+- **Player:** cover art with a colour-matched glow, local/interpolated progress
+  and seeking (rewind/forward, scrub bar and lyric seeks update immediately and
+  sync back to the server), previous/next, loop icon (playlist/song/off),
+  **Open on YouTube**, **Save to playlist** and a centered player mode when
+  lyrics are hidden in Settings.
+- **Lyrics:** live feed with per-word highlighting, the original reading/translation
+  line, smooth active-line transitions and accent glow. **Translation** swaps
+  readings for translations (all languages, auto-detected server-side while
+  keeping Japanese/Chinese/Korean readings). Settings toggles **Show lyrics**
+  and **Lyrics highlighting** (per-character CJK on by default; optional
+  letter-by-letter for all languages), plus the eye follow button and permanent
+  **Jump to current line** action. New songs jump to the first line.
+- **Queue:** one continuous scrollable list (no pagination) with drag-and-drop
+  reordering, live reorder preview and a held-song drag card; per-song queue/add
+  playlist/trash actions; **Export IDs** builds the ID chain locally;
+  **Save queue**, **Add from playlist**, **Clear** with confirmation, and
+  download/playlist progress cards with an **Interject** button to finish the
+  active download and stop the rest.
+- **Search:** local `yt-dlp` searches (metadata only) can add results to the
+  queue or directly to a playlist; URLs, YouTube playlist links and
+  comma-separated ID chains are accepted directly.
 - **Playlists tab:** multiple local playlists stored in
   `$XDG_DATA_HOME/discord-music-remote-native/playlists.json` as song ID,
-  title, artist and cover art (playlist cover = first song's art).
-  - Search with `yt-dlp` metadata only (no audio downloads) and add results.
-  - Add the now-playing song, individual queue items, or the whole queue.
-  - Import an entire YouTube playlist link via `yt-dlp` metadata.
-  - **Replace queue** / **Append to queue** sends the playlist's ID chain to
-    the bot, which downloads the songs with the existing pipeline.
-  - **Export IDs** / **Import IDs** use the comma-separated YouTube ID chain
-    (same format as `/play`, `/exportqueue` and `/importqueue`) — no CSV/file
-    attachments.
-- MPRIS media player (`org.mpris.MediaPlayer2.discordmusicremote`) with media
-  keys and `playerctl` control, a system-tray icon/menu (closing hides to tray
-  when a StatusNotifierItem host is available), plus Caelestia `.lrc` export
-  (same detection and `DISCORD_MUSIC_LYRICS_DIR` override as the Electron app).
+  title, artist and cover art (playlist cover = first song's art). Duplicate
+  songs and duplicate playlist names are allowed. Drag songs or sidebar
+  playlists to reorder (with live preview/held card), remove songs with an
+  Undo notification (duration adjustable in Settings), rename playlists,
+  import a YouTube playlist or ID chain, **Replace queue** / **Append to
+  queue**, and export/import the comma-separated ID chain (same format as
+  `/play`, `/exportqueue` and `/importqueue`). **Replace/Append** work with both
+  the current `/api/queue/import` endpoint and older servers via the legacy
+  clear + ID-chain play fallback.
+- **Discord/server additions:** `/interjectdownloads` (and
+  `POST /api/downloads/interject`) cancels waiting downloads and lets any
+  currently active download finish first; queue import/export ID chains
+  preserve order and duplicates; optional Undo notifications last 10 s by
+  default.
+- **Desktop integration:** MPRIS media player
+  (`org.mpris.MediaPlayer2.discordmusicremote`, fallback `.native`) with media
+  keys/`playerctl` control and `DesktopEntry=discord-music-remote-native`;
+  system-tray icon/menu; closing the window or Ctrl+Q hides to tray (on
+  Hyprland via a hidden special workspace, with minimize fallback) and tray
+  Quit exits. Caelestia `.lrc` export activates only when Caelestia is detected
+  running or `DISCORD_MUSIC_LYRICS_DIR` is set. The installed `.desktop` entry
+  registers the app under `AudioVideo;Audio;Player;Music`.
 - Build/install with `cd native && ./install.sh`; config and playlists live in
   `$XDG_DATA_HOME/discord-music-remote-native/` (override with
   `DISCORD_MUSIC_NATIVE_DATA_DIR`).
