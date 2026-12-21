@@ -409,7 +409,7 @@ async def _start_download(state, url, expected_duration=None, entry=None):
                 failure = None
                 song_lock = _song_locks.setdefault(state.song_id, asyncio.Lock())
                 try:
-                    # Retries and geo replacements happen in place while holding
+                    # Retries and replacements happen in place while holding
                     # the download slot, so one song's outcome is resolved before
                     # the next download begins.
                     async with song_lock:
@@ -452,7 +452,18 @@ async def _start_download(state, url, expected_duration=None, entry=None):
                 if failure is None:
                     failure = ("DOWNLOAD_FAILED", "Download failed.", False)
                 code, reason, geo = failure
-                if (geo and entry is not None and entry.get("from_playlist")
+                retryable = not geo and _is_retryable_download_error(code, reason)
+                if retryable and retries_done < DOWNLOAD_RETRY_ATTEMPTS:
+                    retries_done += 1
+                    delay = _download_retry_delay(retries_done)
+                    _set_download_cooldown(min(DOWNLOAD_RETRY_COOLDOWN, delay))
+                    print(
+                        f"[download] {state.song_id} failed ({code}); retry "
+                        f"{retries_done}/{DOWNLOAD_RETRY_ATTEMPTS} in {delay:.1f}s"
+                    )
+                    await _sleep_interruptible(state, delay)
+                    continue
+                if (entry is not None and entry.get("from_playlist")
                         and _geo_replacement_hook is not None
                         and replace_attempts < 3):
                     replace_attempts += 1
@@ -465,7 +476,7 @@ async def _start_download(state, url, expected_duration=None, entry=None):
                         raise
                     except Exception as exc:
                         print(
-                            f"[download] geo replacement prompt failed for "
+                            f"[download] replacement prompt failed for "
                             f"{old_id}: {exc!r}"
                         )
                         option = None
@@ -491,17 +502,6 @@ async def _start_download(state, url, expected_duration=None, entry=None):
                             retries_done = 0
                             print(f"[download] replaced {old_id} with {new_id}")
                             continue
-                retryable = not geo and _is_retryable_download_error(code, reason)
-                if retryable and retries_done < DOWNLOAD_RETRY_ATTEMPTS:
-                    retries_done += 1
-                    delay = _download_retry_delay(retries_done)
-                    _set_download_cooldown(min(DOWNLOAD_RETRY_COOLDOWN, delay))
-                    print(
-                        f"[download] {state.song_id} failed ({code}); retry "
-                        f"{retries_done}/{DOWNLOAD_RETRY_ATTEMPTS} in {delay:.1f}s"
-                    )
-                    await _sleep_interruptible(state, delay)
-                    continue
                 state.failed = True
                 state.geo = geo
                 state.error_code = code
@@ -892,19 +892,23 @@ async def find_alternatives(song):
 
 
 async def _region_alternatives(song, url, exc):
-    """If a song is region-blocked, return search options for other uploads."""
-    if not music.is_geo_block(exc):
+    """Return search options for other uploads when a song cannot be played."""
+    geo = music.is_geo_block(exc)
+    if not geo:
         if not music.is_unavailable_error(exc):
             return None
-        blocked = await asyncio.to_thread(
+        geo = bool(await asyncio.to_thread(
             music.is_region_blocked, url, song.get("song_id")
-        )
-        if not blocked:
-            return None
+        ))
     alternatives = await find_alternatives(song)
     if alternatives is None:
         return None
-    return {"search": True, "geo": True, **alternatives}
+    return {
+        "search": True,
+        "geo": geo,
+        "replacement": True,
+        **alternatives,
+    }
 
 
 async def add_selection(option, requester_id=None):

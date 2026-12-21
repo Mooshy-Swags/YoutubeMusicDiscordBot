@@ -169,7 +169,8 @@ class SearchView(discord.ui.View):
     """Numbered buttons for search results; the chosen song is queued and downloaded."""
 
     def __init__(self, options, query, user_id, timeout=SEARCH_VIEW_TIMEOUT,
-                 auto_pick_on_timeout=False, selection_future=None):
+                 auto_pick_on_timeout=False, selection_future=None,
+                 skip_label="Cancel"):
         super().__init__(timeout=timeout)
         self.options = options
         self.query = query
@@ -179,21 +180,50 @@ class SearchView(discord.ui.View):
         self._picked = False
         self.message = None
         self.buttons = []
-        # Search results are limited to five, so a single button row suffices.
-        for index in range(min(len(options), 25)):
+        # Search results are limited to five; reserve room for a Skip/Cancel
+        # button within Discord's five-row limit.
+        for index in range(min(len(options), 24)):
             button = discord.ui.Button(
                 label=str(index + 1),
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"search_pick_{index}",
+                row=index // 5,
             )
             button.callback = self._make_pick_callback(index)
             self.buttons.append(button)
             self.add_item(button)
+        self.skip_button = discord.ui.Button(
+            label=skip_label,
+            style=discord.ButtonStyle.secondary,
+            custom_id="search_skip",
+            row=min(4, len(self.buttons) // 5),
+        )
+        self.skip_button.callback = self._skip_callback
+        self.add_item(self.skip_button)
 
     def _make_pick_callback(self, index):
         async def callback(interaction: discord.Interaction):
             await self._pick(interaction, index)
         return callback
+
+    async def _skip_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        if self._picked:
+            return
+        self._picked = True
+        for button in self.buttons:
+            button.disabled = True
+        if self.skip_button is not None:
+            self.skip_button.disabled = True
+        skipped = self.selection_future is not None
+        if skipped and not self.selection_future.done():
+            self.selection_future.set_result(None)
+        embed = discord.Embed(
+            title="Skipped" if skipped else "Cancelled",
+            description="Skipped this song." if skipped else "Prompt cancelled.",
+            color=discord.Color.dark_grey(),
+        )
+        await self._edit_result(embed, interaction)
 
     async def interaction_check(self, interaction: discord.Interaction):
         if self.user_id is not None and interaction.user.id != self.user_id:
@@ -225,6 +255,8 @@ class SearchView(discord.ui.View):
         self._picked = True
         for button in self.buttons:
             button.disabled = True
+        if self.skip_button is not None:
+            self.skip_button.disabled = True
         option = self.options[index]
         name = player.clip_text(option.get("song_name") or "Unknown title", 80)
         embed = player.build_selected_embed(option)
@@ -256,8 +288,8 @@ class SearchView(discord.ui.View):
         embed = player.build_search_embed(query, options)
         if self.user_id:
             embed.description = f"<@{self.user_id}>\n{embed.description}"
-        embed.set_footer(text="That video is geo-blocked — pick another upload.")
-        view = SearchView(options, query, self.user_id)
+        embed.set_footer(text="That video couldn't be played — pick another upload.")
+        view = SearchView(options, query, self.user_id, skip_label="Cancel")
         if interaction is not None:
             try:
                 await interaction.edit_original_response(embed=embed, view=view)

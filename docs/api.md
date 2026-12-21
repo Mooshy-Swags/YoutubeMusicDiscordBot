@@ -80,8 +80,8 @@ missing, `/` returns a short plain-text message with the build command.
 | GET | `/api/queue/export` | — | Export the current queue as `{ids, count}` where `ids` is a comma-separated YouTube ID chain |
 | POST | `/api/queue/import` | `{ids, mode?, title?}` | Queue a YouTube ID chain: `ids` accepts the same comma-separated IDs (or a list/links), `mode` is `append` (default) or `replace`, `title` labels the download batch; replace stops current playback and clears the queue first, then downloads run as usual |
 | POST | `/api/downloads/interject` | — | Stop pending downloads/batches safely: waiting downloads are cancelled and currently active downloads finish first; returns `{stopped, finishing, stopped_batches}` |
-| POST | `/api/prompts/{id}` | `{index}` | Answer a search / geo-block prompt |
-| DELETE | `/api/prompts/{id}` | — | Cancel a prompt |
+| POST | `/api/prompts/{id}` | `{index}` | Answer a search / failure-replacement prompt |
+| DELETE | `/api/prompts/{id}` | — | Cancel/skip a prompt (for replacement prompts, skips the failed song) |
 
 Errors are JSON `{ "error": "message" }` with an appropriate status code
 (`401` unauthorized, `409` not in a voice channel, `400` validation, etc.).
@@ -115,7 +115,7 @@ Key state fields:
   where each line has `time`, `text`, optional reading in `romaji` (Japanese romaji, Chinese pinyin, or Korean romanization), optional `translation` text for the configured `LYRICS_TRANSLATION_TARGET` (all languages; non-CJK languages are auto-detected), and `words`
   (`{text, start, end}`) for word-by-word highlighting
 - `downloads`: pending count and active playlist batches
-- `prompts`: pending search / geo-block choice prompts with options and expiry
+- `prompts`: pending search / failure-replacement choice prompts with options and expiry
 
 The app's lyrics state is separate from the Discord panel's `📜` toggle, and the
 toggle is per client session (device/browser), not per account: enabling lyrics

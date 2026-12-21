@@ -1,7 +1,7 @@
 """Interactive selection prompts shared by the Discord views and local API.
 
 A prompt is created whenever the bot needs a user to pick one of several
-uploads (search results, geo-blocked alternatives).  Both the Discord message
+uploads (search results, failed-video replacements).  Both the Discord message
 and the local app can resolve the same prompt; whichever answers first wins.
 An unanswered prompt resolves to ``None`` unless ``auto_pick`` is set, in which
 case the first option is chosen when ``timeout`` elapses.

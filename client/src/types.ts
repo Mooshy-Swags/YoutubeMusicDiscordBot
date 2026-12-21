@@ -70,7 +70,7 @@ export interface PromptOption {
 
 export interface Prompt {
   id: string;
-  kind: 'search' | 'geo';
+  kind: 'search' | 'geo' | 'replacement';
   query: string;
   options: PromptOption[];
   requester_id: number | null;

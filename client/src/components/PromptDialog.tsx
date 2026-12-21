@@ -22,6 +22,8 @@ export function PromptDialog({ prompt, promptCount, onAnswer, onCancel }: Props)
   const total = Math.max(0.1, prompt.expires_at - prompt.created_at);
   const percent = Math.min(100, (remaining / total) * 100);
   const geo = prompt.kind === 'geo';
+  const replacement = prompt.kind === 'replacement';
+  const failed = geo || replacement;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -42,11 +44,19 @@ export function PromptDialog({ prompt, promptCount, onAnswer, onCancel }: Props)
         <div className="prompt-header">
           <div>
             <span className="eyebrow">
-              {geo ? 'Geo-blocked video' : 'Search results'}
+              {replacement
+                ? 'Video failed'
+                : geo
+                  ? 'Geo-blocked video'
+                  : 'Search results'}
               {promptCount > 1 ? ` · 1 of ${promptCount}` : ''}
             </span>
             <h2 id="prompt-title">
-              {geo ? 'Pick a different upload' : 'Choose a result'}
+              {replacement
+                ? 'Pick a replacement'
+                : geo
+                  ? 'Pick a different upload'
+                  : 'Choose a result'}
             </h2>
             <p className="prompt-query">“{prompt.query}”</p>
           </div>
@@ -101,7 +111,7 @@ export function PromptDialog({ prompt, promptCount, onAnswer, onCancel }: Props)
 
         <div className="prompt-footer">
           <button type="button" className="ghost-btn" onClick={onCancel}>
-            Cancel
+            {failed ? 'Skip song' : 'Cancel'}
           </button>
         </div>
       </div>

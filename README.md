@@ -337,8 +337,8 @@ clamped to their allowed range).
 | `DOWNLOAD_RETRY_BASE_DELAY` | `30` | Initial wait in seconds before retrying a failed download; doubles per retry (min 1) |
 | `DOWNLOAD_RETRY_MAX_DELAY` | `300` | Maximum wait in seconds between download retries |
 | `DOWNLOAD_RETRY_COOLDOWN` | `5` | Global pause in seconds before other download tasks resume after a throttling/transient failure |
-| `PLAYLIST_GEO_TIMEOUT` | `15` | Seconds to wait for a choice when a geo-blocked playlist song offers alternatives before auto-picking the first result (min 5) |
-| `SINGLE_GEO_TIMEOUT` | `30` | Seconds to wait for a choice on single-song geo-block alternatives before auto-picking the first result (min 5) |
+| `PLAYLIST_GEO_TIMEOUT` | `15` | Seconds to wait for a choice when a failed playlist song offers replacement uploads before auto-picking the first result (min 5) |
+| `SINGLE_GEO_TIMEOUT` | `30` | Seconds to wait for a choice on single-song failure alternatives before auto-picking the first result (min 5) |
 
 ### yt-dlp and audio
 
@@ -431,13 +431,15 @@ purged from the trash after `TRASH_RETENTION_HOURS`.
 ## Notes
 
 - No browser cookies are used for YouTube.
-- Some region-blocked search results fall back to a list of alternative
-  uploads. Geo-blocked playlist songs prompt immediately before the next
-  download starts (auto-selecting the first result after `PLAYLIST_GEO_TIMEOUT`
-  seconds) and replacements fill the original slot. Single-song geo
-  alternatives prompt for `SINGLE_GEO_TIMEOUT` seconds before auto-selecting
-  the first result. Alternative prompts mention/ping the original requester in
-  the embed, and playlist geo prompts can also be answered from the app.
+- When a song fails to download—whether geo-blocked, unavailable, or another
+  failure after retries—the bot searches for alternative uploads and shows the
+  same replacement prompt in Discord and the app. Playlist replacements wait
+  before the next download starts so replacements fill the original slot;
+  single-song failures prompt too. Each prompt includes a **Skip** / **Skip
+  song** option to reject the replacement and move on. Prompts auto-select the
+  first result after `PLAYLIST_GEO_TIMEOUT` / `SINGLE_GEO_TIMEOUT` seconds unless
+  skipped, mention/ping the requester in Discord, and can be answered or
+  skipped from the app.
 - Downloaded files are integrity-checked cheaply (size, MP3 frame structure and
   end-of-file boundary) before use.
 - At download time (never at playback time), the track's average level is

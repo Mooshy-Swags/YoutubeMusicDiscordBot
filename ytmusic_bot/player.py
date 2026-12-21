@@ -1273,7 +1273,7 @@ _FAILURE_HELP_LINKS = {
 def build_failure_embed(song, geo=False, code=None, reason=None):
     label = clip_text(song.get("song_name") or "Unknown title", 256)
     code = code or ("GEO_BLOCKED" if geo else "DOWNLOAD_FAILED")
-    description = f"Couldn't download `{label}` — skipped."
+    description = f"Couldn't download `{label}`."
     if geo:
         description += " The video is geo-blocked here."
     song_id = song.get("song_id")
@@ -1479,10 +1479,10 @@ async def _announce(announcements, failures):
         item for item in announcements
         if len(item) < 3 or not item[2]
     ]
-    single_geo = [
-        song
-        for song, geo, playlist, _code, _reason, _batch_id in failures
-        if geo and not playlist
+    single_failures = [
+        item[0]
+        for item in failures
+        if not item[2]
     ]
     direct_failures = [item for item in failures if not item[2]]
     if direct_announcements or direct_failures:
@@ -1497,13 +1497,90 @@ async def _announce(announcements, failures):
                 await channel.send(embeds=embeds[start:start + 10])
             except Exception as e:
                 print(f"[player] announcement failed: {e!r}")
-    if single_geo:
-        await _offer_alternatives(single_geo[0])
+    for song in single_failures:
+        await _offer_alternatives(song)
     schedule_panel_repost()
 
 
+async def _create_replacement_prompt(
+    query,
+    options,
+    requester_id,
+    *,
+    timeout,
+    auto_pick,
+    source,
+    footer_text,
+):
+    """Create a shared replacement-choice prompt for the app and Discord."""
+    prompt = prompts.create(
+        "replacement",
+        query,
+        options,
+        requester_id=requester_id,
+        timeout=timeout,
+        auto_pick=auto_pick,
+        source=source,
+    )
+    future = prompt.future
+
+    if channel is not None:
+        embed = build_search_embed(query, options)
+        if requester_id:
+            embed.description = f"<@{requester_id}>\n{embed.description}"
+        embed.set_footer(text=footer_text)
+        view = SearchView(
+            options,
+            query,
+            requester_id,
+            timeout=timeout,
+            auto_pick_on_timeout=False,
+            selection_future=future,
+            skip_label="Skip",
+        )
+        try:
+            message = await channel.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+            )
+            view.message = message
+        except Exception as e:
+            print(f"[player] replacement prompt failed: {e!r}")
+            view = None
+        if view is not None and view.message is not None:
+
+            def _on_prompt_done(done):
+                if view._picked:
+                    return
+                view._picked = True
+                try:
+                    option = done.result()
+                except Exception:
+                    option = None
+                if option is None:
+                    result_embed = discord.Embed(
+                        title="Skipped",
+                        description="Skipped this song.",
+                        color=discord.Color.dark_grey(),
+                    )
+                else:
+                    result_embed = build_selected_embed(option)
+
+                async def _edit_result_message():
+                    try:
+                        await view.message.edit(embed=result_embed, view=None)
+                    except (discord.NotFound, discord.HTTPException):
+                        pass
+
+                asyncio.create_task(_edit_result_message())
+
+            future.add_done_callback(_on_prompt_done)
+    return prompt
+
+
 async def _prompt_playlist_replacement(song, batch_id=None):
-    """Ask for a geo-block replacement and return the selected option."""
+    """Ask for a replacement after any playlist-song failure."""
     try:
         alternatives = await song_management.find_alternatives(song)
     except Exception as e:
@@ -1516,83 +1593,94 @@ async def _prompt_playlist_replacement(song, batch_id=None):
         return None
     query = alternatives.get("query") or ""
     requester_id = song.get("requester_id") or last_user_id
-    prompt = prompts.create(
-        "geo",
+    prompt = await _create_replacement_prompt(
         query,
         options,
-        requester_id=requester_id,
+        requester_id,
         timeout=PLAYLIST_GEO_TIMEOUT,
         auto_pick=True,
         source="playlist",
+        footer_text=(
+            "That video couldn't be played — auto-selecting the first result "
+            f"in {PLAYLIST_GEO_TIMEOUT}s. Use Skip to drop it."
+        ),
     )
-    future = prompt.future
+    return await prompt.future
 
+
+async def _offer_replacement_options(query, options, requester_id):
+    prompt = await _create_replacement_prompt(
+        query,
+        options,
+        requester_id,
+        timeout=SINGLE_GEO_TIMEOUT,
+        auto_pick=True,
+        source="single",
+        footer_text=(
+            "That video couldn't be played — auto-selecting the first result "
+            f"in {SINGLE_GEO_TIMEOUT}s. Use Skip to drop it."
+        ),
+    )
+    asyncio.create_task(_resolve_single_replacement(prompt, requester_id))
+
+
+async def _resolve_single_replacement(prompt, requester_id):
+    option = await prompt.future
+    if option is None:
+        return
+    try:
+        result = await song_management.add_selection(
+            option, requester_id=requester_id
+        )
+    except Exception as e:
+        print(f"[player] replacement selection failed: {e!r}")
+        result = None
+    if result is None:
+        if channel is not None:
+            name = clip_text(option.get("song_name") or "Unknown title", 80)
+            try:
+                await channel.send(embed=discord.Embed(
+                    description=f"Couldn't queue `{name}` — skipped.",
+                    color=discord.Color.red(),
+                ))
+            except Exception as e:
+                print(f"[player] replacement failure notice failed: {e!r}")
+        return
+    if result.get("search"):
+        options = result.get("options") or []
+        if options:
+            await _offer_replacement_options(
+                result.get("query") or prompt.query,
+                options,
+                requester_id,
+            )
+        return
+    vc = find_voice_client()
+    if vc is not None and voice_client_connected(vc) \
+            and not (vc.is_playing() or vc.is_paused()):
+        await start_playback(vc)
     if channel is not None:
-        embed = build_search_embed(query, options)
-        if requester_id:
-            embed.description = f"<@{requester_id}>\n{embed.description}"
-        embed.set_footer(
-            text=(
-                "That video is geo-blocked — auto-selecting the first result "
-                f"in {PLAYLIST_GEO_TIMEOUT}s."
-            )
-        )
-        view = SearchView(
-            options,
-            query,
-            requester_id,
-            timeout=PLAYLIST_GEO_TIMEOUT,
-            auto_pick_on_timeout=False,
-            selection_future=future,
-        )
-        try:
-            message = await channel.send(
-                embed=embed,
-                view=view,
-                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
-            )
-            view.message = message
-        except Exception as e:
-            print(f"[player] playlist alternative prompt failed: {e!r}")
-    return await future
+        await refresh_panel()
 
 
 async def _offer_alternatives(song):
-    """Offer other uploads of a song that could not be played here."""
+    """Offer other uploads after a single song fails to download."""
     try:
         alternatives = await song_management.find_alternatives(song)
     except Exception as e:
         print(f"[player] alternative search failed: {e!r}")
         return
-    if alternatives is None:
+    if not alternatives:
+        return
+    options = alternatives.get("options") or []
+    if not options:
         return
     requester_id = song.get("requester_id") or last_user_id
-    embed = build_search_embed(alternatives["query"], alternatives["options"])
-    if requester_id:
-        embed.description = f"<@{requester_id}>\n{embed.description}"
-    embed.set_footer(
-        text=(
-            "That video is geo-blocked — auto-selecting the first result "
-            f"in {SINGLE_GEO_TIMEOUT}s."
-        )
-    )
-    view = SearchView(
-        alternatives["options"],
-        alternatives["query"],
+    await _offer_replacement_options(
+        alternatives.get("query") or "",
+        options,
         requester_id,
-        timeout=SINGLE_GEO_TIMEOUT,
-        auto_pick_on_timeout=True,
     )
-    try:
-        message = await channel.send(
-            embed=embed,
-            view=view,
-            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
-        )
-    except Exception as e:
-        print(f"[player] alternative search failed: {e!r}")
-        return
-    view.message = message
 
 
 async def on_songs_flushed(announcements, failures, generation=None):

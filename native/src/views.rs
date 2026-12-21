@@ -368,6 +368,8 @@ impl App {
         let total = (prompt.expires_at - prompt.created_at).max(0.1);
         let percent = ((remaining / total) * 100.0).clamp(0.0, 100.0) as f32;
         let geo = prompt.kind == "geo";
+        let replacement = prompt.kind == "replacement";
+        let failed = geo || replacement;
         let mut answer: Option<usize> = None;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let modal_frame = Frame::new()
@@ -387,7 +389,9 @@ impl App {
                 ui.set_width(520.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        let mut eyebrow_text = if geo {
+                        let mut eyebrow_text = if replacement {
+                            "Video failed".to_string()
+                        } else if geo {
                             "Geo-blocked video".to_string()
                         } else {
                             "Search results".to_string()
@@ -397,7 +401,9 @@ impl App {
                         }
                         widgets::eyebrow(ui, &eyebrow_text);
                         ui.label(
-                            RichText::new(if geo {
+                            RichText::new(if replacement {
+                                "Pick a replacement"
+                            } else if geo {
                                 "Pick a different upload"
                             } else {
                                 "Choose a result"
@@ -501,7 +507,8 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if button(ui, "Cancel", ButtonStyle::Ghost, true).clicked() {
+                    let label = if failed { "Skip song" } else { "Cancel" };
+                    if button(ui, label, ButtonStyle::Ghost, true).clicked() {
                         cancel = true;
                     }
                 });

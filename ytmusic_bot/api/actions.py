@@ -47,16 +47,18 @@ def _spawn(coro):
     return task
 
 
-def _search_prompt(requester_id, query, options, geo=False):
+def _search_prompt(requester_id, query, options, geo=False, replacement=False):
+    failed = bool(geo or replacement)
     timeout = (player.SINGLE_GEO_TIMEOUT
-               if geo else controls.SEARCH_VIEW_TIMEOUT)
+               if failed else controls.SEARCH_VIEW_TIMEOUT)
+    kind = "replacement" if replacement else ("geo" if geo else "search")
     prompt = prompts.create(
-        "geo" if geo else "search",
+        kind,
         query,
         options,
         requester_id=requester_id,
         timeout=timeout,
-        auto_pick=geo,
+        auto_pick=failed,
         source="api",
     )
     _spawn(_resolve_search_prompt(prompt, requester_id))
@@ -103,6 +105,7 @@ async def _resolve_search_prompt(prompt, requester_id):
                 result.get("query") or prompt.query,
                 options,
                 geo=bool(result.get("geo")),
+                replacement=bool(result.get("replacement")),
             )
         events.notify_state()
         return
@@ -130,8 +133,13 @@ async def play(bot, query, requester_id):
         if not options:
             raise ActionError(f"No results for `{query}`.")
         geo = bool(result.get("geo"))
+        replacement = bool(result.get("replacement"))
         prompt = _search_prompt(
-            requester_id, result.get("query") or query, options, geo=geo
+            requester_id,
+            result.get("query") or query,
+            options,
+            geo=geo,
+            replacement=replacement,
         )
         return {"status": "prompt", "prompt": prompt.public()}
 

@@ -201,12 +201,14 @@ async def play(interaction: discord.Interaction, query: str):
         search_query = song_info.get("query", query)
         embed = player.build_search_embed(search_query, options)
         geo = bool(song_info.get("geo"))
-        if geo:
+        replacement = bool(song_info.get("replacement"))
+        failed_search = bool(geo or replacement)
+        if failed_search:
             embed.description = f"<@{interaction.user.id}>\n{embed.description}"
             embed.set_footer(
                 text=(
-                    "That video is geo-blocked — auto-selecting the first "
-                    f"result in {player.SINGLE_GEO_TIMEOUT}s."
+                    "That video couldn't be played — auto-selecting the first "
+                    f"result in {player.SINGLE_GEO_TIMEOUT}s. Use Skip to drop it."
                 )
             )
         view = controls.SearchView(
@@ -214,11 +216,12 @@ async def play(interaction: discord.Interaction, query: str):
             search_query,
             interaction.user.id,
             timeout=(player.SINGLE_GEO_TIMEOUT
-                     if geo else controls.SEARCH_VIEW_TIMEOUT),
-            auto_pick_on_timeout=geo,
+                     if failed_search else controls.SEARCH_VIEW_TIMEOUT),
+            auto_pick_on_timeout=failed_search,
+            skip_label="Skip" if failed_search else "Cancel",
         )
         send_kwargs = {"embed": embed, "view": view}
-        if geo:
+        if failed_search:
             send_kwargs["allowed_mentions"] = discord.AllowedMentions(users=True, roles=False, everyone=False)
         try:
             message = await interaction.followup.send(**send_kwargs)
