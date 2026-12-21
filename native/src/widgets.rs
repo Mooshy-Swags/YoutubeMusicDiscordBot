@@ -798,7 +798,7 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             triangle(
                 painter,
                 rect,
-                [(0.70, 0.40), (0.70, 0.78), (0.88, 0.59)],
+                [(0.67, 0.43), (0.67, 0.81), (0.85, 0.62)],
                 color,
             );
         }
