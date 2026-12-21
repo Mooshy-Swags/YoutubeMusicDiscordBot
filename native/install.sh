@@ -28,11 +28,13 @@ cat > "$DATA_HOME/applications/discord-music-remote-native.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Discord Music Remote (Native)
+GenericName=Music Player
 Comment=Control the Discord music bot
 Exec="$INSTALL_DIR/discord-music-remote-native"
 Icon=discord-music-remote-native
 Terminal=false
-Categories=AudioVideo;Audio;Player;Network;
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;player;audio;queue;lyrics;playlist;discord;
 StartupWMClass=discord-music-remote-native
 StartupNotify=true
 DESKTOP

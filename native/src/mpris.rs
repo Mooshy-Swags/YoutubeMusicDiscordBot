@@ -53,7 +53,7 @@ pub fn start(app_tx: Sender<AppEvent>, ctx: Context) -> AsyncSender<MprisState> 
 async fn build_mpris_player(suffix: &str) -> zbus::Result<Player> {
     Player::builder(suffix)
         .identity("Discord Music Remote")
-        .desktop_entry("discord-music-remote")
+        .desktop_entry("discord-music-remote-native")
         .can_quit(true)
         .can_raise(true)
         .can_control(true)
