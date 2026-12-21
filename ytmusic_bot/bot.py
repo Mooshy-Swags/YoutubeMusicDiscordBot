@@ -671,21 +671,22 @@ async def importqueue(interaction: discord.Interaction, ids: str, append: bool =
         if vc is not None and (vc.is_playing() or vc.is_paused()):
             vc.stop()
         await player.remove_panel()
-        result = await song_management.import_playlist_ids(
-            parsed, requester_id=interaction.user.id, title="Imported playlist",
-            append=False,
-        )
+        song_management.clear_queue()
         await player.clear_download_panel()
-        if result is None:
-            await interaction.followup.send(
-                embed=_notice_embed("Couldn't queue that playlist."), ephemeral=True
-            )
-            return
-        await interaction.followup.send(embed=_notice_embed(
-            f"Importing {len(parsed)} song(s) into the queue. They join as they finish downloading."
-        ), ephemeral=True)
     finally:
         player.end_direct_transition()
+    result = await song_management.import_playlist_ids(
+        parsed, requester_id=interaction.user.id, title="Imported playlist",
+        append=True,
+    )
+    if result is None:
+        await interaction.followup.send(
+            embed=_notice_embed("Couldn't queue that playlist."), ephemeral=True
+        )
+        return
+    await interaction.followup.send(embed=_notice_embed(
+        f"Importing {len(parsed)} song(s) into the queue. They join as they finish downloading."
+    ), ephemeral=True)
 
 _REFRESH_PROGRESS_INTERVAL = 1.0
 

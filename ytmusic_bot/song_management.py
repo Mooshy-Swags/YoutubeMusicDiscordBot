@@ -345,6 +345,19 @@ async def _resolve_replacement_option(option):
     return song_info, song_id, page_url
 
 
+async def _wait_for_previous_entry(state, entry):
+    """Keep a playlist batch in order until the previous entry is queued."""
+    previous = entry.get("previous") if entry is not None else None
+    while previous is not None and not state.cancelled:
+        done_event = previous.get("done_event")
+        if done_event is None or done_event.is_set():
+            break
+        try:
+            await asyncio.wait_for(done_event.wait(), timeout=0.25)
+        except asyncio.TimeoutError:
+            continue
+
+
 async def _start_download(state, url, expected_duration=None, entry=None):
     if state.cancelled:
         await _discard_cancelled(state)
@@ -352,6 +365,15 @@ async def _start_download(state, url, expected_duration=None, entry=None):
         await _try_flush()
         _notify_download()
         return
+
+    if entry is not None and entry.get("previous") is not None:
+        await _wait_for_previous_entry(state, entry)
+        if state.cancelled:
+            await _discard_cancelled(state)
+            state.event.set()
+            await _try_flush()
+            _notify_download()
+            return
 
     # Re-check before taking a download slot: the file may have become
     # available since enqueue (another task, or a previously downloaded song).
@@ -508,9 +530,10 @@ async def _discard_cancelled(state):
         except OSError:
             pass
 
-async def _enqueue(song_info, song_id, url, from_playlist=False, batch_id=None):
+async def _enqueue(song_info, song_id, url, from_playlist=False, batch_id=None,
+                   previous=None):
     if not song_id or not url:
-        return
+        return None
     untrash_song(song_id)
     duration = song_info.get("song_duration")
 
@@ -541,12 +564,17 @@ async def _enqueue(song_info, song_id, url, from_playlist=False, batch_id=None):
             "state": state,
             "from_playlist": from_playlist,
             "batch_id": batch_id,
+            "previous": previous,
+            "done_event": asyncio.Event(),
         }
         pending_songs.append(entry)
+        if spawn and cached_ready:
+            state.event.set()
     if spawn and not cached_ready:
         asyncio.create_task(_start_download(state, url, duration, entry=entry))
     await _try_flush()
     _notify_download()
+    return entry
 
 async def _try_flush():
     global songs_queue, id_queue
@@ -555,14 +583,27 @@ async def _try_flush():
     async with _pending_lock:
         if not pending_songs:
             return
-        # Flush every finished download immediately so songs appear in the
-        # queue as soon as they are ready, even if an earlier track is still
-        # waiting on a retry.
+        # Flush finished downloads immediately, but keep playlist batches
+        # strictly in order: if an earlier entry is still downloading, retrying
+        # or waiting for a replacement, later entries wait in pending_songs
+        # until it is resolved and queued.
         flushed = []
         remaining = []
+        blocked_batches = set()
         for entry in pending_songs:
             state = entry["state"]
-            if state.ready or state.failed:
+            batch_id = entry.get("batch_id")
+            resolved = state.ready or state.failed
+            if batch_id is not None:
+                if batch_id in blocked_batches:
+                    remaining.append(entry)
+                    continue
+                if not resolved:
+                    blocked_batches.add(batch_id)
+                    remaining.append(entry)
+                    continue
+                flushed.append(entry)
+            elif resolved:
                 flushed.append(entry)
             else:
                 remaining.append(entry)
@@ -604,6 +645,9 @@ async def _try_flush():
                     state.error_reason,
                     batch_id,
                 ))
+                done_event = entry.get("done_event")
+                if done_event is not None:
+                    done_event.set()
                 continue
             info = entry["song"]
             number = songs_played + len(songs_queue) + 1
@@ -618,6 +662,9 @@ async def _try_flush():
             announcements.append((
                 display, number, bool(entry.get("from_playlist", False))
             ))
+            done_event = entry.get("done_event")
+            if done_event is not None:
+                done_event.set()
     if announcements or failures:
         save_cache()
         _notify_flush(announcements, failures)
@@ -670,11 +717,6 @@ async def playlist_batches():
                 if entry.get("batch_id") != batch_id:
                     continue
                 has_pending = True
-                state = entry["state"]
-                if state.ready or state.failed:
-                    done += 1
-                    if state.failed:
-                        failed += 1
             total = batch["total"]
             done = min(done, total)
             latest = batch.get("latest")
@@ -717,6 +759,7 @@ async def _add_id_playlist(ids, requester_id=None, title="Custom playlist"):
         "failures": [],
     }
     _playlist_batches[batch_id] = batch
+    previous_entry = None
     for video_id in ids:
         if batch.get("stopped"):
             break
@@ -749,9 +792,10 @@ async def _add_id_playlist(ids, requester_id=None, title="Custom playlist"):
             cover = song_info.get("song_cover")
             if cover:
                 batch["cover"] = cover
-        await _enqueue(
+        previous_entry = await _enqueue(
             song_info, song_id, page_url,
             from_playlist=True, batch_id=batch_id,
+            previous=previous_entry,
         )
     return {
         "playlist": True,
@@ -783,6 +827,7 @@ async def add(query, requester_id=None):
                     "failed": 0,
                     "failures": [],
                 }
+            previous_entry = None
             for song_info, song_id, url in entries:
                 batch = _playlist_batches.get(batch_id) if batch_id is not None else None
                 if batch_id is not None and (batch is None or batch.get("stopped")):
@@ -790,9 +835,10 @@ async def add(query, requester_id=None):
                 if requester_id is not None and isinstance(song_info, dict):
                     song_info = dict(song_info)
                     song_info["requester_id"] = requester_id
-                await _enqueue(
+                previous_entry = await _enqueue(
                     song_info, song_id, url,
                     from_playlist=True, batch_id=batch_id,
+                    previous=previous_entry,
                 )
             return {"playlist": True, "playlist_name": title, "count": len(entries),
                     "playlist_cover": cover}
@@ -1174,6 +1220,10 @@ def clear_pending():
             _known_downloads.pop(song_id, None)
         else:
             state.cancelled = True
+    for entry in pending_songs:
+        done_event = entry.get("done_event")
+        if done_event is not None:
+            done_event.set()
     pending_songs.clear()
     _playlist_batches.clear()
     if ready_songs:

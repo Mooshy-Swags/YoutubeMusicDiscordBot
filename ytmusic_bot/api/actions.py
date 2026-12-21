@@ -185,6 +185,8 @@ async def toggle_playback(bot):
     try:
         if song_management.get_song() is None:
             if song_management.go_to_start() is None:
+                if song_management.pending_count() > 0:
+                    return {"status": "waiting"}
                 raise ActionError("The queue is empty.")
         await player.start_playback(vc, internal=True)
     finally:
@@ -516,14 +518,18 @@ async def load_playlist(bot, ids, mode="append", title="Playlist",
         if vc is not None and (vc.is_playing() or vc.is_paused()):
             vc.stop()
         await player.remove_panel()
-        result = await song_management.import_playlist_ids(
-            parsed, requester_id=requester_id, title=title, append=False,
-        )
+        song_management.clear_queue()
         await player.clear_download_panel()
-        if result is None:
-            raise ActionError("Couldn't queue that playlist.")
     finally:
         player.end_direct_transition()
+    # Metadata resolution and downloads happen after releasing the transition
+    # lock so playback can start from the first finished song while the rest
+    # of the playlist is still being prepared.
+    result = await song_management.import_playlist_ids(
+        parsed, requester_id=requester_id, title=title, append=True,
+    )
+    if result is None:
+        raise ActionError("Couldn't queue that playlist.")
     return {
         "status": "playlist",
         "mode": "replace",
