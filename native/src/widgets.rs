@@ -781,22 +781,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.add(Shape::line(pts, Stroke::new(stroke.width * 0.8, color)));
         }
         Icon::Queue => {
-            for y in [0.28, 0.46, 0.64] {
-                line(painter, rect, 0.18, y, 0.62, y, stroke);
-            }
+            // Matches QueueIcon in the web client: bars at y=6/12/18 with
+            // the middle and top bars longer than the bottom bar.
+            line(painter, rect, 4.0 / 24.0, 6.0 / 24.0, 15.0 / 24.0, 6.0 / 24.0, stroke);
+            line(painter, rect, 4.0 / 24.0, 12.0 / 24.0, 15.0 / 24.0, 12.0 / 24.0, stroke);
+            line(painter, rect, 4.0 / 24.0, 18.0 / 24.0, 11.0 / 24.0, 18.0 / 24.0, stroke);
             let center = pt(rect, 0.68, 0.7);
             painter.circle_filled(center, rect.width() * 0.075, color);
             line(painter, rect, 0.745, 0.7, 0.745, 0.42, stroke);
             line(painter, rect, 0.745, 0.42, 0.87, 0.36, stroke);
         }
         Icon::Playlist => {
-            for y in [0.28, 0.46, 0.64] {
-                line(painter, rect, 0.18, y, 0.66, y, stroke);
+            for (y, x_end) in [(6.0 / 24.0, 15.0 / 24.0), (12.0 / 24.0, 15.0 / 24.0), (18.0 / 24.0, 11.0 / 24.0)] {
+                line(painter, rect, 4.0 / 24.0, y, x_end, y, stroke);
             }
             triangle(
                 painter,
                 rect,
-                [(0.74, 0.25), (0.74, 0.7), (0.92, 0.475)],
+                [(0.70, 0.40), (0.70, 0.78), (0.88, 0.59)],
                 color,
             );
         }
