@@ -367,7 +367,7 @@ fn install_system_fonts(ctx: &egui::Context) {
 
     let mut fonts = egui::FontDefinitions::default();
 
-    // Bundle Inter with the app so the typography matches the web/Electron client.
+    // Bundle Inter with the app so the typography matches the web client.
     fonts.font_data.insert(
         "inter".to_string(),
         Arc::new(egui::FontData::from_static(include_bytes!(

@@ -29,6 +29,8 @@ playlist_download_messages = {}
 queue_page = 0
 refresh_lock = asyncio.Lock()
 download_lock = asyncio.Lock()
+_channel_edit_lock = asyncio.Lock()
+_last_channel_edit = 0.0
 
 PLAYER_STATE = str(_PLAYER_STATE_PATH)
 _saved_channel_id = None
@@ -38,6 +40,9 @@ _saved_queue_message_id = None
 
 ANNOUNCE_DEBOUNCE = env_float("ANNOUNCE_DEBOUNCE", 0.75, 0.05)
 PROGRESS_UPDATE_INTERVAL = env_float("PROGRESS_UPDATE_INTERVAL", 2.5, 0.25)
+# Discord edits are rate limited per channel; keep a floor between every bot
+# message edit so panel/lyrics ticks coalesce instead of repeatedly hitting 429.
+CHANNEL_EDIT_INTERVAL = env_float("CHANNEL_EDIT_INTERVAL", 6.0, 0.0)
 SEEK_STEP = env_int("SEEK_STEP", 15, 1)
 TRANSITION_WATCHDOG = env_float("TRANSITION_WATCHDOG", 5.0, 0.5)
 PLAYLIST_GEO_TIMEOUT = env_int("PLAYLIST_GEO_TIMEOUT", 15, 5)
@@ -58,6 +63,7 @@ _lyrics_loading = False
 _lyrics_task = None
 _translation_task = None
 _last_panel_signature = None
+_last_queue_signature = None
 _prefetch_tasks = set()
 _prefetch_song_ids = set()
 _lyrics_prefetch_semaphore = asyncio.Semaphore(2)
@@ -580,6 +586,21 @@ def _panel_update_delay(progress_interval):
     return progress_interval
 
 
+async def _edit_channel_message(message, **kwargs):
+    """Edit one of the bot's channel messages with a shared channel cooldown."""
+    global _last_channel_edit
+    if message is None:
+        return
+    async with _channel_edit_lock:
+        delay = _last_channel_edit + CHANNEL_EDIT_INTERVAL - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            await message.edit(**kwargs)
+        finally:
+            _last_channel_edit = time.monotonic()
+
+
 async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
     global _last_panel_signature
     while channel is not None:
@@ -597,7 +618,9 @@ async def update_progress(vc, interval=PROGRESS_UPDATE_INTERVAL):
                     signature = _embed_signature(embed)
                     if signature != _last_panel_signature:
                         try:
-                            await message.edit(content=None, embed=embed)
+                            await _edit_channel_message(
+                                message, content=None, embed=embed
+                            )
                             _last_panel_signature = signature
                         except (discord.NotFound, discord.HTTPException):
                             # The panel may have just been reposted at the bottom.
@@ -669,7 +692,7 @@ async def _render_download():
             if signature == current["signature"]:
                 continue
             try:
-                await current["message"].edit(embed=embed)
+                await _edit_channel_message(current["message"], embed=embed)
                 current["signature"] = signature
             except (discord.NotFound, discord.HTTPException):
                 try:
@@ -713,7 +736,7 @@ async def _render_download():
             schedule_panel_repost()
         else:
             try:
-                await download_message.edit(embed=embed)
+                await _edit_channel_message(download_message, embed=embed)
             except (discord.NotFound, discord.HTTPException):
                 download_message = None
                 download_message = await channel.send(embed=embed)
@@ -745,7 +768,7 @@ async def start_playback(vc: discord.VoiceClient, offset=0.0, paused=False, *,
 
 async def refresh_panel(force=False, in_place=False):
     global panel_message, queue_message, queue_page, _force_repost, _panel_reposting
-    global _last_panel_signature
+    global _last_panel_signature, _last_queue_signature
     async with refresh_lock:
         if in_place:
             # API/app actions edit the existing panel and queue messages
@@ -767,6 +790,7 @@ async def refresh_panel(force=False, in_place=False):
         panel_embed = build_panel_embed()
         if panel_embed is None:
             _last_panel_signature = None
+            _last_queue_signature = None
             await _delete_message(panel_message)
             await _delete_message(queue_message)
             panel_message = queue_message = None
@@ -777,16 +801,25 @@ async def refresh_panel(force=False, in_place=False):
         pages = song_management.page_count()
         queue_page = max(0, min(queue_page, pages - 1))
         embed = build_queue_embed(queue_page)
+        has_current = 0 <= song_management.current_song < len(song_management.songs_queue)
+        current_page = (
+            song_management.current_song // song_management.MAX_DISPLAY
+            if _voice_is_active() and has_current else -1
+        )
+        queue_signature = (
+            _embed_signature(embed), queue_page, pages, current_page
+        )
         panel_view = ControlView()
         queue_view = QueueView(queue_page)
 
         async def post_panels():
-            global panel_message, queue_message
+            global panel_message, queue_message, _last_queue_signature
             panel_message = None
             queue_message = None
             try:
                 panel_message = await channel.send(embed=panel_embed, view=panel_view)
                 queue_message = await channel.send(embed=embed, view=queue_view)
+                _last_queue_signature = queue_signature
             except Exception as e:
                 print(f"[player] panel send failed: {e!r}")
             _remember_panel_ids()
@@ -804,12 +837,20 @@ async def refresh_panel(force=False, in_place=False):
 
         if panel_message is not None:
             try:
-                await panel_message.edit(content=None, embed=panel_embed, view=panel_view)
+                await _edit_channel_message(
+                    panel_message,
+                    content=None,
+                    embed=panel_embed,
+                    view=panel_view,
+                )
             except (discord.NotFound, discord.HTTPException):
                 panel_message = None
-        if queue_message is not None:
+        if queue_message is not None and queue_signature != _last_queue_signature:
             try:
-                await queue_message.edit(embed=embed, view=queue_view)
+                await _edit_channel_message(
+                    queue_message, embed=embed, view=queue_view
+                )
+                _last_queue_signature = queue_signature
             except (discord.NotFound, discord.HTTPException):
                 queue_message = None
 

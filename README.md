@@ -3,9 +3,9 @@
 A Discord bot that searches, downloads and plays YouTube / YouTube Music audio
 in a voice channel, with a persistent queue, player panel and synced lyrics.
 
-It also ships with **Discord Music Remote** — a responsive web/PWA controller,
-a lightweight native Rust Linux desktop app, and an Electron wrapper that share
-the same queue and player state as the Discord commands.
+It also ships with **Discord Music Remote** — a responsive web/PWA controller
+and a lightweight Rust Linux desktop app that share the same queue and player
+state as the Discord commands.
 
 - **Bot:** slash commands, persistent queue, download retries/integrity checks,
   geo-block alternatives, synced lyrics (NetEase first for Japanese/CJK songs,
@@ -15,18 +15,15 @@ the same queue and player state as the Discord commands.
 - **Web app / PWA (`client/`):** React + TypeScript, responsive for phone,
   tablet, desktop and resizable windows, queue drag/arrow reordering,
   word-by-word lyrics, cover art, installable PWA.
-- **Native desktop app (`native/`):** Rust (`eframe`/`egui`) desktop client
-  with the same visual style and player/queue/search/lyrics features, plus a
-  local **Playlists** tab. Playlists store each song's YouTube ID, title,
-  artist and cover art locally; build them with yt-dlp metadata searches
-  (no audio download), from the queue, from a YouTube playlist URL, or from an
-  ID chain. Load a playlist onto the bot (replace or append), and export/import
-  as the same comma-separated ID chain used by `/play`. Includes MPRIS,
-  Caelestia `.lrc` export, tray close-to-tray, safe download interjection and
-  Linux music-app desktop registration.
-- **Electron desktop app (`desktop/`):** wrapper around the same web UI with a
-  system-tray mode, MPRIS media integration (media keys/widgets, `playerctl`)
-  and local `.lrc` export for desktop lyric systems such as Caelestia.
+- **Desktop app (`native/`):** Rust (`eframe`/`egui`) desktop client with the
+  same visual style and player/queue/search/lyrics features, plus a local
+  **Playlists** tab. Playlists store each song's YouTube ID, title, artist and
+  cover art locally; build them with yt-dlp metadata searches (no audio
+  download), from the queue, from a YouTube playlist URL, or from an ID chain.
+  Load a playlist onto the bot (replace or append), and export/import as the
+  same comma-separated ID chain used by `/play`. Includes MPRIS, Caelestia
+  `.lrc` export, tray close-to-tray, safe download interjection and Linux
+  music-app desktop registration.
 
 ## Quick install (remote app)
 
@@ -83,11 +80,9 @@ default (`API_HOST=auto`). Look for:
   `.env`; it is off by default for safety.
 
 Log in with the master password from step 1. On the login screen,
-**Server address** only needs changing for the desktop app or a custom setup.
+**Server address** only needs changing for a custom setup.
 
 ### 2. Desktop app (Linux)
-
-#### Native Rust app (recommended, lightweight)
 
 Requires Rust 1.85+ (`rustup` via <https://rustup.rs>) and `yt-dlp` on `PATH`
 (for local searches and YouTube playlist imports), plus a Linux desktop
@@ -107,7 +102,7 @@ discord-music-remote-native
 `~/.local/share/discord-music-remote-native/`, links
 `~/.local/bin/discord-music-remote-native`, installs the icon, and writes an
 app-menu entry registered as a music application (`AudioVideo;Audio;Player;Music`).
-Open **Discord Music Remote (Native)** from your launcher or run
+Open **Discord Music Remote** from your launcher or run
 `discord-music-remote-native`.
 
 On first launch enter the server address (`http://<tailscale-ip>:8765` or your
@@ -115,26 +110,6 @@ On first launch enter the server address (`http://<tailscale-ip>:8765` or your
 `~/.local/share/discord-music-remote-native/playlists.json` (override with
 `DISCORD_MUSIC_NATIVE_DATA_DIR`); see [`native/README.md`](native/README.md)
 for full feature and build details.
-
-#### Electron wrapper
-
-Requires Node.js/npm and the same desktop session where you want MPRIS/tray
-integration:
-
-```bash
-cd client && npm install && npm run build
-cd ../desktop
-npm install
-npm run package          # -> dist-bin/Discord Music Remote-linux-x64/
-./install.sh             # add to app menu + ~/.local/bin/discord-music-remote
-# ./install.sh --autostart   # also start hidden in the tray on login
-```
-
-Open **Discord Music Remote** from your app launcher or run
-`discord-music-remote`. On first launch enter the server address
-(`http://<tailscale-ip>:8765` or your `https://…ts.net` URL) and the master
-password. Closing the window hides it to the system tray; use the tray menu to
-show it again or quit.
 
 ### 3. Phone / desktop browser (PWA)
 
@@ -148,17 +123,13 @@ Chromium / Edge and choose **Install app** (desktop) or **Add to Home Screen**
 # server
 git pull && ./run.sh
 
-# native Rust app
+# desktop app
 cd native && ./install.sh
-
-# Electron wrapper (after client changes)
-cd client && npm run build && cd ../desktop && npm run package && ./install.sh
 ```
 
 > The bot and API run in one process; restarting the bot briefly disconnects
-> playback from voice. The desktop app can be updated while running — the
-> installer swaps directories safely; reopen it from the tray to load the new
-> build.
+> playback from voice. Restart the desktop app after updating it to load the
+> new build.
 
 ## Requirements
 
@@ -166,11 +137,11 @@ cd client && npm run build && cd ../desktop && npm run package && ./install.sh
 - FFmpeg (`ffmpeg` and `ffprobe` on `PATH`)
 - libopus (system library; e.g. `sudo pacman -S opus`, `sudo apt install libopus0`, `sudo dnf install opus`)
 - A Discord bot token
-- `yt-dlp` on `PATH` for native app playlist searches/imports (the server
+- `yt-dlp` on `PATH` for desktop app playlist searches/imports (the server
   already relies on it via its Python package)
-- Node.js + npm for building the web client / Electron desktop app (not needed
-  if you only use the Discord bot with `./run.sh --no-build`)
-- Rust 1.85+ for building the native desktop app (`native/`)
+- Node.js + npm for building the web client (not needed if you only use the
+  Discord bot with `./run.sh --no-build`)
+- Rust 1.85+ for building the desktop app (`native/`)
 
 ## Run the bot
 
@@ -252,8 +223,8 @@ expires; the app then returns to the login screen.
 > Security: the API is tailnet-only by default and the desktop/web app use
 > token auth (no cookies). For browser/PWA installs use the HTTPS
 > `tailscale serve` URL; avoid exposing `API_HOST=0.0.0.0` on untrusted LANs.
-> CORS is permissive (`Access-Control-Allow-Origin: *`) so the desktop app's
-> `app://bundle` origin can call the API; requests still require a token.
+> CORS is permissive (`Access-Control-Allow-Origin: *`) for clients hosted on
+> other origins; requests still require a token.
 
 ### Web app / PWA
 
@@ -275,11 +246,11 @@ expires; the app then returns to the login screen.
 Development: run `npm run dev` in `client/` (Vite proxies `/api` to
 `http://127.0.0.1:8765`). API details live in [docs/api.md](docs/api.md).
 
-### Native desktop app (Linux, Rust)
+### Desktop app (Linux, Rust)
 
-The Rust client in `native/` (see [`native/README.md`](native/README.md)) is a
-lightweight native alternative to the Electron wrapper and matches the same
-visual style and functionality:
+The Rust client in `native/` (see [`native/README.md`](native/README.md)) is the
+Discord Music Remote desktop app and matches the same visual style and
+functionality:
 
 - **Player:** cover art with a colour-matched glow, local/interpolated progress
   and seeking (rewind/forward, scrub bar and lyric seeks update immediately and
@@ -329,35 +300,6 @@ visual style and functionality:
 - Build/install with `cd native && ./install.sh`; config and playlists live in
   `$XDG_DATA_HOME/discord-music-remote-native/` (override with
   `DISCORD_MUSIC_NATIVE_DATA_DIR`).
-
-### Desktop app (Linux)
-
-The Electron wrapper in `desktop/` loads the same bundled web UI (identical
-theme) and adds:
-
-- **System tray daemon:** closing the window hides to tray; tray menu has
-  Play/Pause, Next, Previous, Show window and Quit. `--hidden` starts in tray;
-  `./install.sh --autostart` adds a login autostart entry.
-- **MPRIS media player** (`org.mpris.MediaPlayer2.discordmusicremote`): desktop
-  media widgets, media keys and `playerctl` see the current track, artist,
-  album, cover art, length/position and playing state, and can control
-  Play/Pause, Next/Previous, Seek/SetPosition and loop status. Caelestia's
-  dashboard loop button is wired to the bot's loop mode.
-- **Desktop lyric sync:** while lyrics for the current song are ready, the app
-  writes a standard `Artist - Title.lrc` file (matching its MPRIS metadata)
-  for local lyric systems. This export only activates when a Caelestia shell
-  (`qs -c caelestia` / `quickshell -c caelestia`) is detected running (or when
-  `DISCORD_MUSIC_LYRICS_DIR` is set explicitly), so non-Caelestia desktops are
-  left untouched. The directory comes from Caelestia's `paths.lyricsDir` in
-  `~/.config/caelestia/shell.json` (set Caelestia's lyrics backend to **Auto**
-  or **Local**), can be overridden with `DISCORD_MUSIC_LYRICS_DIR`, and
-  defaults to `~/Music/lyrics/`.
-- The desktop session defaults lyrics on so they are fetched automatically
-  even without opening the app's lyrics panel.
-- Uses the same login screen; on first launch enter the server address and
-  password. `DISCORD_MUSIC_SERVER=http://<server>:8765` pre-fills the address.
-- Rebuild with `npm run package` after changing `client/`; `npm start` in
-  `desktop/` runs the unpacked app for development.
 
 ## Configuration
 
@@ -438,7 +380,8 @@ clamped to their allowed range).
 | `SEEK_STEP` | `15` | Seconds moved by the `⏪` / `⏩` buttons |
 | `SEARCH_VIEW_TIMEOUT` | `300` | Seconds before a search-results menu expires |
 | `QUEUE_PAGE_WINDOW` | `5` | Number of page buttons (odd, 1–5; even values round down) |
-| `PROGRESS_UPDATE_INTERVAL` | `2.5` | Seconds between progress-bar updates |
+| `PROGRESS_UPDATE_INTERVAL` | `2.5` | Seconds between progress-bar updates (effective edits are also floored by `CHANNEL_EDIT_INTERVAL`) |
+| `CHANNEL_EDIT_INTERVAL` | `6.0` | Minimum seconds between any two bot message edits in the channel; panel, queue, download and lyrics edits coalesce to this floor to avoid Discord HTTP 429 rate limits |
 | `PROGRESS_BAR_FILLED` | `▰` | Character used for the filled part of the progress bar |
 | `PROGRESS_BAR_EMPTY` | `▱` | Character used for the empty part of the progress bar |
 | `ANNOUNCE_DEBOUNCE` | `0.75` | Seconds to group download announcements |
@@ -450,7 +393,7 @@ clamped to their allowed range).
 | Variable | Default | Description |
 |---|---|---|
 | `LYRICS_LINES` | `5` | Lines shown in the live lyrics window (odd, 1–9; even values round down) |
-| `LYRICS_UPDATE_INTERVAL` | `1.0` | Seconds between lyrics/progress panel updates while the lyrics board is open (min 0.5); this updater drives the progress bar too |
+| `LYRICS_UPDATE_INTERVAL` | `1.0` | Seconds between lyrics/progress panel updates while the lyrics board is open (min 0.5); this updater drives the progress bar too, but actual Discord edits are floored by `CHANNEL_EDIT_INTERVAL` |
 | `LYRICS_TIMEOUT` | `10` | Timeout in seconds for lyrics provider requests |
 | `LYRICS_REQUEST_INTERVAL` | `0.75` | Minimum seconds between lyrics requests (min 0.25); requests are serialized and retried on HTTP 429/5xx |
 | `LYRICS_OFFSET` | `1.0` | Seconds added to playback time when syncing lyrics in Discord; positive highlights lines earlier, negative delays them (decimals allowed, e.g. `-1.0`, `1.5`) |

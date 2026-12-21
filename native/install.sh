@@ -27,7 +27,7 @@ fi
 cat > "$DATA_HOME/applications/discord-music-remote-native.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Discord Music Remote (Native)
+Name=Discord Music Remote
 GenericName=Music Player
 Comment=Control the Discord music bot
 Exec="$INSTALL_DIR/discord-music-remote-native"
@@ -40,6 +40,6 @@ StartupNotify=true
 DESKTOP
 chmod +x "$DATA_HOME/applications/discord-music-remote-native.desktop"
 
-echo "Built and installed Discord Music Remote (Native) to $INSTALL_DIR"
+echo "Built and installed Discord Music Remote to $INSTALL_DIR"
 echo "Run: discord-music-remote-native (or from the app menu)"
 echo "Data (login config + local playlists): ${XDG_DATA_HOME:-$HOME/.local/share}/discord-music-remote-native/"

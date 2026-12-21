@@ -1,8 +1,8 @@
-# Discord Music Remote — Native (Rust)
+# Discord Music Remote — Linux Desktop App
 
 A lightweight native Linux desktop client for Discord Music Remote, built with
 `eframe`/`egui` and D-Bus (`mpris-server`). It talks to the same local API as the
-web/PWA and Electron apps and uses the same dark visual style.
+web/PWA app and uses the same dark visual style.
 
 ## Features
 
@@ -73,7 +73,7 @@ cd native
 ./install.sh
 ```
 
-Then launch **Discord Music Remote (Native)** from your app launcher or run:
+Then launch **Discord Music Remote** from your app launcher or run:
 
 ```bash
 discord-music-remote-native

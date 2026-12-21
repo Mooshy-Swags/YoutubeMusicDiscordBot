@@ -1,9 +1,9 @@
 # Local API
 
 The bot can expose a small HTTP + WebSocket API for the bundled web client
-(`client/`) and the native/Electron desktop apps. It runs inside the bot
-process on the same asyncio loop, so it shares the queue, player and download
-state with the Discord commands.
+(`client/`) and the desktop app (`native/`). It runs inside the bot process on
+the same asyncio loop, so it shares the queue, player and download state with
+the Discord commands.
 
 ## Configuration
 
@@ -19,8 +19,8 @@ state with the Discord commands.
 
 If neither `API_MASTER_PASSWORD` nor `API_TOKENS` is set, the API does not
 start. The API sends permissive CORS headers (`Access-Control-Allow-Origin: *`)
-so the desktop app's `app://bundle` origin can call it; authentication is still
-required on every route except `/api/health` and `/api/login`.
+for clients hosted on other origins; authentication is still required on every
+route except `/api/health` and `/api/login`.
 
 Each token maps to a Discord user ID, which is used as the requester for
 songs queued from the app (so requester pings and attribution still work).
