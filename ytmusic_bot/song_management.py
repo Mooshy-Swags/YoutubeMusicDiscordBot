@@ -744,6 +744,48 @@ async def playlist_batches():
             })
         return result
 
+async def _resolve_id_metadata(video_id, url):
+    """Best-effort yt-dlp metadata lookup for a batch video ID."""
+    song_info = None
+    page_url = url
+    song_id = video_id
+    try:
+        song_info, found_id, page_url = await asyncio.to_thread(
+            music.get_song_info, url
+        )
+        song_id = found_id or video_id
+    except Exception:
+        # Even when formats are unavailable (e.g. Music Premium, private,
+        # geo-blocked), ask yt-dlp for the metadata so the queue/prompt can
+        # show the real title and artist instead of the raw video ID.
+        song_info = await asyncio.to_thread(music.get_unplayable_info, url)
+        if song_info is not None:
+            song_id = song_info.get("song_id") or video_id
+            page_url = song_info.get("url") or url
+    if song_info is None:
+        # Last yt-dlp attempt: flat search by video ID can still surface the
+        # title/thumbnail from YouTube's search index.
+        try:
+            options = await asyncio.to_thread(music.search, video_id, 5)
+        except Exception:
+            options = []
+        for option in options or []:
+            if option.get("song_id") == video_id:
+                song_info = {k: v for k, v in option.items() if k != "url"}
+                break
+    if song_info is None:
+        song_info = {
+            "song_id": video_id,
+            "song_name": video_id,
+            "song_artist": "Unknown artist",
+            "song_duration": None,
+            "song_cover": None,
+        }
+    if isinstance(song_info, dict) and "url" in song_info:
+        song_info = {k: v for k, v in song_info.items() if k != "url"}
+    return song_info, song_id, page_url
+
+
 async def _add_id_playlist(ids, requester_id=None, title="Custom playlist"):
     """Build a pseudo-playlist download batch from bare YouTube video IDs."""
     global _next_playlist_batch_id
@@ -764,27 +806,7 @@ async def _add_id_playlist(ids, requester_id=None, title="Custom playlist"):
         if batch.get("stopped"):
             break
         url = f"https://www.youtube.com/watch?v={video_id}"
-        song_info = None
-        page_url = url
-        song_id = video_id
-        try:
-            song_info, found_id, page_url = await asyncio.to_thread(
-                music.get_song_info, url
-            )
-            song_id = found_id or video_id
-        except Exception as exc:
-            if music.is_geo_block(exc) or music.is_unavailable_error(exc):
-                song_info = await asyncio.to_thread(music.get_unplayable_info, url)
-            if song_info is None:
-                song_info = {
-                    "song_id": video_id,
-                    "song_name": video_id,
-                    "song_artist": "Unknown artist",
-                    "song_duration": None,
-                    "song_cover": None,
-                }
-        if isinstance(song_info, dict) and "url" in song_info:
-            song_info = {k: v for k, v in song_info.items() if k != "url"}
+        song_info, song_id, page_url = await _resolve_id_metadata(video_id, url)
         if requester_id is not None and isinstance(song_info, dict):
             song_info = dict(song_info)
             song_info["requester_id"] = requester_id
@@ -852,10 +874,9 @@ async def add(query, requester_id=None):
         try:
             song_info, song_id, url = await asyncio.to_thread(music.get_song_info, query)
         except Exception as exc:
-            if not (music.is_geo_block(exc) or music.is_unavailable_error(exc)):
-                return None
-            # The video exists but won't play here; recover its metadata so the
-            # user can pick an upload that works in this region.
+            # The video exists but can't be played (region, membership,
+            # availability, etc.); recover its title/artist via yt-dlp so the
+            # user can pick a replacement upload.
             song = await asyncio.to_thread(music.get_unplayable_info, query)
             if song is None:
                 return None
@@ -927,9 +948,7 @@ async def find_alternatives(song):
 async def _region_alternatives(song, url, exc):
     """Return search options for other uploads when a song cannot be played."""
     geo = music.is_geo_block(exc)
-    if not geo:
-        if not music.is_unavailable_error(exc):
-            return None
+    if not geo and music.is_unavailable_error(exc):
         geo = bool(await asyncio.to_thread(
             music.is_region_blocked, url, song.get("song_id")
         ))
