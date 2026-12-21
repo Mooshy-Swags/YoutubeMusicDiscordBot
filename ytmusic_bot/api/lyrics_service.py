@@ -116,7 +116,7 @@ def prepare(song):
     _reset_for_song(song_id)
     if not _any_enabled() or not song_id:
         return
-    cached = lyrics_lib.load_lyrics(song_id)
+    cached = lyrics_lib.load_lyrics_for_song(song)
     if cached is not None:
         _result = cached
         if lyrics_lib.needs_translation(cached, song):

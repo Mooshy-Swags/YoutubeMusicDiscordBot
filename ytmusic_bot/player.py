@@ -324,7 +324,7 @@ def prepare_lyrics(song):
     _lyrics_loading = False
     if not lyrics_enabled or not song_id:
         return
-    cached = lyrics_lib.load_lyrics(song_id)
+    cached = lyrics_lib.load_lyrics_for_song(song)
     if cached is not None:
         _lyrics_result = cached
         if lyrics_lib.needs_translation(cached, song):
@@ -388,7 +388,7 @@ def _schedule_lyrics_prefetch(songs):
             continue
         if song_id in _prefetch_song_ids:
             continue
-        if lyrics_lib.has_local_lyrics(song_id):
+        if lyrics_lib.has_valid_local_lyrics(song):
             continue
         _prefetch_song_ids.add(song_id)
         task = asyncio.create_task(_prefetch_lyrics_song(song, song_id))

@@ -869,26 +869,59 @@ async def add(query, requester_id=None):
         return None
 
 
+def _alternative_queries(song):
+    """Build clean title/artist search queries, preferring metadata fields."""
+    queries = []
+    seen = set()
+
+    def add(terms):
+        terms = re.sub(r"\s+", " ", str(terms or "")).strip()
+        if not terms:
+            return
+        key = terms.casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        queries.append(terms)
+
+    for query in lyrics.extract_query_variants(song):
+        track = str(query.track or "").strip()
+        artist = str(query.artist or "").strip()
+        if track and track == str(song.get("song_id") or "").strip() \
+                and artist.casefold() in ("", "unknown artist"):
+            continue
+        add(" ".join(part for part in (track, artist) if part))
+    if not queries:
+        track = lyrics.clean_track_name(
+            song.get("song_track") or song.get("song_name")
+        )
+        artist = lyrics.clean_artist_name(
+            song.get("song_artist_meta") or song.get("song_artist")
+        )
+        add(" ".join(part for part in (track, artist) if part))
+    return queries
+
+
 def fallback_query(song):
-    name = (song.get("song_name") or "").strip()
-    artist = (song.get("song_artist") or "").strip()
-    return f"{name} {artist}".strip()
+    queries = _alternative_queries(song)
+    return queries[0] if queries else ""
 
 
 async def find_alternatives(song):
-    """Search for other uploads of a song, skipping the failed video."""
-    query = fallback_query(song)
-    if not query:
-        return None
-    try:
-        options = await asyncio.to_thread(music.search, query)
-    except Exception:
+    """Search for other uploads of a song by cleaned title and artist."""
+    queries = _alternative_queries(song)
+    if not queries:
         return None
     failed_id = song.get("song_id")
-    options = [o for o in options if o.get("song_id") != failed_id]
-    if not options:
-        return None
-    return {"query": query, "options": options}
+    for query in queries[:4]:
+        try:
+            options = await asyncio.to_thread(music.search, query)
+        except Exception:
+            continue
+        options = [o for o in options if o.get("song_id") != failed_id]
+        if options:
+            return {"query": query, "options": options}
+    return None
 
 
 async def _region_alternatives(song, url, exc):

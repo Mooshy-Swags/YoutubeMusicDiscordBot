@@ -932,6 +932,58 @@ def delete_lyrics(song_id):
         pass
 
 
+def _cached_result_matches_song(result, song):
+    """True when a cached lyric result matches the song's title/artist."""
+    if result is None or not isinstance(song, dict):
+        return False
+    queries = extract_query_variants(song)
+    if not queries:
+        return True
+    result_track = _normalize_match_text(getattr(result, "track_name", ""))
+    result_artist = _normalize_match_text(getattr(result, "artist_name", ""))
+    result_duration = _to_float(getattr(result, "duration", 0))
+    for query in queries:
+        query_track = _normalize_match_text(query.track)
+        if not query_track or not result_track:
+            continue
+        if not (
+            query_track == result_track
+            or query_track in result_track
+            or result_track in query_track
+        ):
+            continue
+        if (query.duration > 0 and result_duration > 0
+                and abs(query.duration - result_duration) <= 60):
+            return True
+        query_artist = _normalize_match_text(query.artist)
+        if query_artist and result_artist and (
+            query_artist == result_artist
+            or query_artist in result_artist
+            or result_artist in query_artist
+        ):
+            return True
+        if query.duration <= 0 and result_duration <= 0:
+            return True
+    return False
+
+
+def load_lyrics_for_song(song):
+    """Load cached lyrics only if they match the song metadata."""
+    song_id = song.get("song_id") if isinstance(song, dict) else None
+    cached = load_lyrics(song_id)
+    if cached is None:
+        return None
+    if not _cached_result_matches_song(cached, song):
+        print(f"[lyrics] cached lyrics mismatch for {song_id}; refetching")
+        delete_lyrics(song_id)
+        return None
+    return cached
+
+
+def has_valid_local_lyrics(song):
+    return load_lyrics_for_song(song) is not None
+
+
 # ---------------------------------------------------------------------------
 # LRCLIB lookup
 # ---------------------------------------------------------------------------
@@ -1384,6 +1436,8 @@ def _candidate_score(record, query):
             text_score += 8
         elif query_artist in record_artist or record_artist in query_artist:
             text_score += 4
+    if text_score <= 0:
+        return None
     score = text_score * 10
     record_duration = _to_float(record.get("duration"))
     if query.duration > 0 and record_duration > 0:
@@ -1560,8 +1614,22 @@ _NETEASE_HEADERS = {
     "Accept": "application/json",
 }
 _NETEASE_CREDIT_RE = re.compile(
-    r"^\s*(?:作词|作曲|编曲|作詞|編曲|词曲|词|曲|Lyrics|Composer|Arranger|"
-    r"Producer|Mix(?:ing)?|Mastering|混音|母带|母帶|制作人|監製|监制)"
+    r"^\s*(?:"
+    r"作词|作詞|作曲|编曲|編曲|词曲|词|曲|填词|填詞|"
+    r"音乐总监|音樂總監|音响总监|音響總監|制作统筹|製作統籌|编曲监听|編曲監聽|"
+    r"音乐制作|音樂製作|音乐工程|音樂工程|乐队统筹|樂隊統籌|音频编辑|音頻編輯|"
+    r"制作人|製作人|总监制|總監製|监制|監製|制片人|製片人|总策划|總策劃|策划|策劃|"
+    r"统筹|統籌|监修|監修|顾问|顧問|"
+    r"钢琴|鋼琴|键盘|鍵盤|吉他|贝斯|貝斯|鼓|合音|和声|和聲|弦乐|弦樂|"
+    r"录音|錄音|混音|母带|母帶|后期|後期|制作|製作|"
+    r"导演|導演|摄影|攝影|美术|美術|造型|化妆|化妝|灯光|燈光|剪辑|剪輯|调色|調色|"
+    r"特效|动画|動畫|字幕|翻译|翻譯|校对|校對|出品|发行|發行|宣发|宣發|"
+    r"鸣谢|鳴謝|感谢|感謝|"
+    r"Lyrics?|Composer|Arranger|Producer|Mix(?:ing)?|Master(?:ing)?|"
+    r"Engineer|Recording|Vocal(?:s)?|Guitar|Bass|Drums?|Keyboard|Piano|"
+    r"Backing\s+Vocals?|Chorus|Director|Design(?:er)?|Editor"
+    r")\s*[/／]?\s*"
+    r"(?:混音|母带|母帶|制作|製作|总监|總監|统筹|統籌|编辑|編輯)?"
     r"\s*[:：]",
     re.IGNORECASE,
 )
@@ -1600,14 +1668,17 @@ def _netease_get(path, params):
 
 
 def _netease_candidate(raw):
-    artists = raw.get("artists") or []
+    artists = raw.get("artists") or raw.get("ar") or []
     artist_names = [
         str(artist.get("name") or "")
         for artist in artists
         if isinstance(artist, dict) and artist.get("name")
     ]
-    album = raw.get("album") or {}
-    duration_ms = _to_float(raw.get("duration"))
+    album = raw.get("album") or raw.get("al") or {}
+    duration_ms = raw.get("duration")
+    if duration_ms is None:
+        duration_ms = raw.get("dt")
+    duration_ms = _to_float(duration_ms)
     return {
         "id": raw.get("id"),
         "name": str(raw.get("name") or ""),
@@ -1668,7 +1739,7 @@ def _lookup_netease_sync(song):
         terms = " ".join(part for part in (query.track, query.artist) if part).strip()
         if not terms:
             continue
-        data = _netease_get("/search/get", {
+        data = _netease_get("/cloudsearch/pc", {
             "s": terms,
             "type": 1,
             "offset": 0,
@@ -1802,7 +1873,7 @@ def _start_lookup_task(song_id, song):
 async def fetch_lyrics_async(song):
     """Return cached lyrics, or fetch once with in-flight deduplication."""
     song_id = song.get("song_id") if isinstance(song, dict) else None
-    cached = load_lyrics(song_id)
+    cached = load_lyrics_for_song(song)
     if cached is not None:
         return cached
     if not song_id:
