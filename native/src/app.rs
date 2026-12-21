@@ -641,6 +641,15 @@ impl App {
         }
     }
 
+    pub(crate) fn set_local_loop_mode(&mut self, mode: u8) {
+        if let Some(state) = &mut self.state {
+            state.loop_mode = mode;
+        }
+        if let Some(Value::Object(object)) = &mut self.state_raw {
+            object.insert("loop_mode".to_string(), Value::from(mode));
+        }
+    }
+
     pub(crate) fn toggle_lyrics(&mut self, ctx: &Context, enabled: bool) {
         self.pref_lyrics_enabled = enabled;
         if let Some(config) = &mut self.config {

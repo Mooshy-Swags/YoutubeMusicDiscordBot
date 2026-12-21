@@ -1166,11 +1166,14 @@ fn draw_transport(ui: &mut Ui, ctx: &Context, app: &mut App, state: &State, in_c
     let loop_response = centered_icon(&mut row_ui, loop_icon, in_call, loop_active)
         .on_hover_text(loop_label(state.loop_mode));
     if loop_response.clicked() {
+        let next_mode = (state.loop_mode + 1) % 3;
+        app.set_local_loop_mode(next_mode);
         app.post(
             ctx,
             "/api/loop",
-            Some(serde_json::json!({ "mode": (state.loop_mode + 1) % 3 })),
+            Some(serde_json::json!({ "mode": next_mode })),
             ApiTag::Silent,
         );
+        ctx.request_repaint();
     }
 }

@@ -605,25 +605,34 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 )
             };
             let icon_stroke = Stroke::new((rect.width() * 0.075).clamp(1.4, 2.6), color);
+            let round_cap = |point: Pos2| {
+                painter.circle_filled(point, icon_stroke.width * 0.5, color);
+            };
             // Same geometry as the web client's Rewind15Icon / Forward15Icon SVG.
-            let center = p(12.0, 12.0);
-            let radius = (8.0 / 24.0) * rect.width();
-            let start_angle = -2.6516f32;
-            let end_angle = std::f32::consts::PI;
-            let steps = 32usize;
+            // Exact circle for the SVG arc M4.7 8.1 A8 8 0 1 1 4 12.
+            let center_x = 11.978_896f32;
+            let center_y = 11.419_289f32;
+            let radius = 8.0f32;
+            let start_angle = -2.713_747_5f32;
+            let end_angle = 3.068_939_9f32;
+            let steps = 64usize;
             let mut points = Vec::with_capacity(steps + 1);
-            let mirror = icon == Icon::Forward15;
-            let center_x = rect.left() + 0.5 * rect.width();
             for i in 0..=steps {
                 let t = i as f32 / steps as f32;
                 let angle = start_angle + (end_angle - start_angle) * t;
-                let x = center.x + radius * angle.cos();
-                let y = center.y + radius * angle.sin();
-                let x = if mirror { 2.0 * center_x - x } else { x };
-                points.push(pos2(x, y));
+                points.push(p(
+                    center_x + radius * angle.cos(),
+                    center_y + radius * angle.sin(),
+                ));
             }
-            painter.add(Shape::line(points, icon_stroke));
-            painter.line_segment([p(4.5, 8.5), p(4.5, 4.8)], icon_stroke);
+            painter.add(Shape::line(points.clone(), icon_stroke));
+            round_cap(points[0]);
+            round_cap(*points.last().unwrap());
+            let stem_a = p(4.5, 8.5);
+            let stem_b = p(4.5, 4.8);
+            painter.line_segment([stem_a, stem_b], icon_stroke);
+            round_cap(stem_a);
+            round_cap(stem_b);
             let label_galley = weighted_galley(
                 painter,
                 "15",
@@ -657,52 +666,72 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Loop | Icon::LoopOne => {
             let icon_stroke = Stroke::new((rect.width() * 0.075).clamp(1.4, 2.6), color);
+            let glyph_scale = 0.95f32;
             let p = |x: f32, y: f32| -> Pos2 {
                 pos2(
-                    rect.left() + (x / 24.0) * rect.width(),
-                    rect.top() + (y / 24.0) * rect.height(),
+                    rect.left()
+                        + ((12.0 + (x - 12.0) * glyph_scale) / 24.0) * rect.width(),
+                    rect.top()
+                        + ((12.0 + (y - 12.0) * glyph_scale) / 24.0) * rect.height(),
                 )
             };
-            let paint_polyline = |points: &[Pos2]| {
-                painter.add(Shape::line(points.to_vec(), icon_stroke));
-                for point in points {
-                    painter.circle_filled(*point, icon_stroke.width * 0.5, color);
-                }
+            let round_cap = |point: Pos2| {
+                painter.circle_filled(point, icon_stroke.width * 0.5, color);
+            };
+            let round_segment = |a: Pos2, b: Pos2| {
+                painter.line_segment([a, b], icon_stroke);
+                round_cap(a);
+                round_cap(b);
             };
             // RepeatIcon / RepeatOneIcon from the web client's Icons.tsx.
-            paint_polyline(&[p(17.0, 2.5), p(20.5, 6.0), p(17.0, 9.5)]);
-            paint_polyline(&[p(7.0, 21.5), p(3.5, 18.0), p(7.0, 14.5)]);
-            let mut top_path = vec![p(3.5, 11.0), p(3.5, 9.5)];
+            // Draw each arrowhead leg separately with round caps so no miter
+            // join pokes out at the tip.
+            let top_tip = p(20.5, 6.0);
+            round_segment(p(17.0, 2.5), top_tip);
+            round_segment(top_tip, p(17.0, 9.5));
+            let bottom_tip = p(3.5, 18.0);
+            round_segment(p(7.0, 21.5), bottom_tip);
+            round_segment(bottom_tip, p(7.0, 14.5));
+
             let top_center = p(7.0, 9.5);
-            let top_radius = (3.5 / 24.0) * rect.width();
-            for i in 1..=8 {
-                let t = i as f32 / 8.0;
+            let radius = (3.5 * glyph_scale / 24.0) * rect.width();
+            let mut top_path = vec![p(3.5, 11.0), p(3.5, 9.5)];
+            for i in 1..=32 {
+                let t = i as f32 / 32.0;
                 let angle = PI + t * (PI * 0.5);
                 top_path.push(pos2(
-                    top_center.x + top_radius * angle.cos(),
-                    top_center.y + top_radius * angle.sin(),
+                    top_center.x + radius * angle.cos(),
+                    top_center.y + radius * angle.sin(),
                 ));
             }
             top_path.push(p(20.0, 6.0));
-            paint_polyline(&top_path);
-            let mut bottom_path = vec![p(20.5, 13.0), p(20.5, 14.5)];
+            painter.add(Shape::line(top_path.clone(), icon_stroke));
+            round_cap(top_path[0]);
+            round_cap(*top_path.last().unwrap());
+
             let bottom_center = p(17.0, 14.5);
-            let bottom_radius = (3.5 / 24.0) * rect.width();
-            for i in 1..=8 {
-                let t = i as f32 / 8.0;
+            let mut bottom_path = vec![p(20.5, 13.0), p(20.5, 14.5)];
+            for i in 1..=32 {
+                let t = i as f32 / 32.0;
                 let angle = t * (PI * 0.5);
                 bottom_path.push(pos2(
-                    bottom_center.x + bottom_radius * angle.cos(),
-                    bottom_center.y + bottom_radius * angle.sin(),
+                    bottom_center.x + radius * angle.cos(),
+                    bottom_center.y + radius * angle.sin(),
                 ));
             }
             bottom_path.push(p(4.0, 18.0));
-            paint_polyline(&bottom_path);
+            painter.add(Shape::line(bottom_path.clone(), icon_stroke));
+            round_cap(bottom_path[0]);
+            round_cap(*bottom_path.last().unwrap());
+
             if icon == Icon::LoopOne {
                 let label = weighted_galley(
                     painter,
                     "1",
-                    FontId::new((8.0 / 24.0) * rect.width(), FontFamily::Proportional),
+                    FontId::new(
+                        (8.0 * glyph_scale / 24.0) * rect.width(),
+                        FontFamily::Proportional,
+                    ),
                     color,
                     700.0,
                 );
