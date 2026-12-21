@@ -5,6 +5,7 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender as AsyncSender};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{Disposition, StandardItem};
+use eframe::egui::Context;
 use ksni::{Icon, MenuItem, ToolTip, Tray};
 
 use crate::events::{AppEvent, MprisCommand};
@@ -16,10 +17,12 @@ pub struct TrayState {
     pub playing: bool,
     pub in_call: bool,
     pub has_song: bool,
+    pub shutdown: bool,
 }
 
 struct AppTray {
     tx: Sender<AppEvent>,
+    ctx: Context,
     title: String,
     artist: String,
     playing: bool,
@@ -80,6 +83,7 @@ impl Tray for AppTray {
 
     fn activate(&mut self, _x: i32, _y: i32) {
         let _ = self.tx.send(AppEvent::MprisCommand(MprisCommand::Raise));
+        self.ctx.request_repaint();
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -108,6 +112,7 @@ impl Tray for AppTray {
                     let _ = tray
                         .tx
                         .send(AppEvent::MprisCommand(MprisCommand::PlayPause));
+                    tray.ctx.request_repaint();
                 }),
                 ..Default::default()
             }
@@ -117,6 +122,7 @@ impl Tray for AppTray {
                 enabled: self.in_call,
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.send(AppEvent::MprisCommand(MprisCommand::Next));
+                    tray.ctx.request_repaint();
                 }),
                 ..Default::default()
             }
@@ -126,6 +132,7 @@ impl Tray for AppTray {
                 enabled: self.in_call,
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.send(AppEvent::MprisCommand(MprisCommand::Previous));
+                    tray.ctx.request_repaint();
                 }),
                 ..Default::default()
             }
@@ -135,6 +142,7 @@ impl Tray for AppTray {
                 label: "Show window".to_string(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.send(AppEvent::MprisCommand(MprisCommand::Raise));
+                    tray.ctx.request_repaint();
                 }),
                 ..Default::default()
             }
@@ -143,6 +151,7 @@ impl Tray for AppTray {
                 label: "Quit".to_string(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.tx.send(AppEvent::MprisCommand(MprisCommand::Quit));
+                    tray.ctx.request_repaint();
                 }),
                 ..Default::default()
             }
@@ -153,12 +162,15 @@ impl Tray for AppTray {
 
 /// Start the system-tray StatusNotifierItem in a background thread.
 /// Returns a sender for updating the tray, or `None` if no tray host is available.
-pub fn start(app_tx: Sender<AppEvent>) -> Option<AsyncSender<TrayState>> {
+pub fn start(app_tx: Sender<AppEvent>, ctx: Context) -> Option<AsyncSender<TrayState>> {
     let (update_tx, update_rx) = async_channel::unbounded::<TrayState>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
+    let tray_app_tx = app_tx.clone();
+    let tray_ctx = ctx.clone();
     std::thread::spawn(move || {
         let tray = AppTray {
             tx: app_tx,
+            ctx,
             title: String::new(),
             artist: String::new(),
             playing: false,
@@ -177,7 +189,7 @@ pub fn start(app_tx: Sender<AppEvent>) -> Option<AsyncSender<TrayState>> {
                 return;
             }
         };
-        run_updates(handle, update_rx);
+        run_updates(handle, update_rx, tray_app_tx, tray_ctx);
     });
     match ready_rx.recv_timeout(Duration::from_millis(500)) {
         Ok(true) => Some(update_tx),
@@ -185,8 +197,17 @@ pub fn start(app_tx: Sender<AppEvent>) -> Option<AsyncSender<TrayState>> {
     }
 }
 
-fn run_updates(handle: ksni::blocking::Handle<AppTray>, update_rx: Receiver<TrayState>) {
+fn run_updates(
+    handle: ksni::blocking::Handle<AppTray>,
+    update_rx: Receiver<TrayState>,
+    app_tx: Sender<AppEvent>,
+    ctx: Context,
+) {
     while let Ok(state) = update_rx.recv_blocking() {
+        if state.shutdown {
+            handle.shutdown().wait();
+            break;
+        }
         let alive = handle
             .update(|tray| {
                 tray.title = state.title;
@@ -197,6 +218,8 @@ fn run_updates(handle: ksni::blocking::Handle<AppTray>, update_rx: Receiver<Tray
             })
             .is_some();
         if !alive {
+            let _ = app_tx.send(AppEvent::TrayClosed);
+            ctx.request_repaint();
             break;
         }
     }

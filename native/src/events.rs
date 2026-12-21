@@ -114,4 +114,5 @@ pub enum AppEvent {
         result: Result<Vec<u8>, String>,
     },
     MprisCommand(MprisCommand),
+    TrayClosed,
 }
