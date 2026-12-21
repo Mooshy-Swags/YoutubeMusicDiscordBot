@@ -446,6 +446,13 @@ async def queue_move(bot, number, to_number):
     return {"moved": True}
 
 
+async def interject_downloads(bot):
+    """Stop pending downloads after any currently active download finishes."""
+    result = await song_management.interject_downloads()
+    await _refresh_panel_in_place()
+    return {"status": "interjected", **result}
+
+
 async def queue_clear(bot):
     if not player.begin_direct_transition():
         raise ActionError(TRANSITIONING)
@@ -465,3 +472,61 @@ async def queue_clear(bot):
     finally:
         player.end_direct_transition()
     return {"cleared": True}
+
+
+async def export_queue():
+    chain = song_management.export_queue_ids()
+    return {
+        "ids": chain,
+        "count": len(chain.split(",")) if chain else 0,
+    }
+
+
+async def load_playlist(bot, ids, mode="append", title="Playlist",
+                        requester_id=None):
+    """Append a YouTube ID chain to the queue or replace the queue with it."""
+    parsed = song_management.parse_id_chain(ids)
+    if not parsed:
+        raise ActionError("No valid YouTube video IDs found.", status=400)
+    mode = str(mode or "append").strip().lower()
+    if mode not in ("append", "replace"):
+        raise ActionError("Mode must be 'append' or 'replace'.", status=400)
+    title = str(title or "Playlist").strip()[:120] or "Playlist"
+
+    if mode == "append":
+        result = await song_management.import_playlist_ids(
+            parsed, requester_id=requester_id, title=title, append=True,
+        )
+        if result is None:
+            raise ActionError("Couldn't queue that playlist.")
+        await _refresh_panel_in_place()
+        return {
+            "status": "playlist",
+            "mode": "append",
+            "playlist_name": result.get("playlist_name") or title,
+            "count": result.get("count", len(parsed)),
+        }
+
+    if not player.begin_direct_transition():
+        raise ActionError(TRANSITIONING)
+    try:
+        player.cancel_announcements()
+        player.reset_seek()
+        vc = player.find_voice_client(bot)
+        if vc is not None and (vc.is_playing() or vc.is_paused()):
+            vc.stop()
+        await player.remove_panel()
+        result = await song_management.import_playlist_ids(
+            parsed, requester_id=requester_id, title=title, append=False,
+        )
+        await player.clear_download_panel()
+        if result is None:
+            raise ActionError("Couldn't queue that playlist.")
+    finally:
+        player.end_direct_transition()
+    return {
+        "status": "playlist",
+        "mode": "replace",
+        "playlist_name": result.get("playlist_name") or title,
+        "count": result.get("count", len(parsed)),
+    }

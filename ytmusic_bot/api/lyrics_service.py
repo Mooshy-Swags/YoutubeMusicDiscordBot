@@ -190,6 +190,11 @@ def _render_lines(result, song_id):
                     duration = gap
                 else:
                     duration = max(1.0, min(gap, visible_length * 0.22))
+                # Finish the word-by-word fill slightly before the next line
+                # arrives so the final word is white before the active-line
+                # highlight moves on.
+                lead = min(0.2, gap * 0.12)
+                duration = min(duration, max(0.2, gap - lead))
             else:
                 duration = max(1.0, visible_length * 0.22)
             duration = max(duration, 0.25)

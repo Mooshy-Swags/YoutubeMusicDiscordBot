@@ -3,9 +3,9 @@
 A Discord bot that searches, downloads and plays YouTube / YouTube Music audio
 in a voice channel, with a persistent queue, player panel and synced lyrics.
 
-It also ships with **Discord Music Remote** — a responsive web/PWA controller
-and a native Linux desktop app that share the same queue and player state as
-the Discord commands.
+It also ships with **Discord Music Remote** — a responsive web/PWA controller,
+a lightweight native Rust Linux desktop app, and an Electron wrapper that share
+the same queue and player state as the Discord commands.
 
 - **Bot:** slash commands, persistent queue, download retries/integrity checks,
   geo-block alternatives, synced lyrics (NetEase first for Japanese/CJK songs,
@@ -15,7 +15,16 @@ the Discord commands.
 - **Web app / PWA (`client/`):** React + TypeScript, responsive for phone,
   tablet, desktop and resizable windows, queue drag/arrow reordering,
   word-by-word lyrics, cover art, installable PWA.
-- **Desktop app (`desktop/`):** Electron wrapper around the same UI with a
+- **Native desktop app (`native/`):** Rust (`eframe`/`egui`) desktop client
+  with the same visual style and player/queue/search/lyrics features, plus a
+  local **Playlists** tab. Playlists store each song's YouTube ID, title,
+  artist and cover art locally; build them with yt-dlp metadata searches
+  (no audio download), from the queue, from a YouTube playlist URL, or from an
+  ID chain. Load a playlist onto the bot (replace or append), and export/import
+  as the same comma-separated ID chain used by `/play`. Includes MPRIS,
+  Caelestia `.lrc` export, tray close-to-tray, safe download interjection and
+  Linux music-app desktop registration.
+- **Electron desktop app (`desktop/`):** wrapper around the same web UI with a
   system-tray mode, MPRIS media integration (media keys/widgets, `playerctl`)
   and local `.lrc` export for desktop lyric systems such as Caelestia.
 
@@ -78,6 +87,37 @@ Log in with the master password from step 1. On the login screen,
 
 ### 2. Desktop app (Linux)
 
+#### Native Rust app (recommended, lightweight)
+
+Requires Rust 1.85+ (`rustup` via <https://rustup.rs>) and `yt-dlp` on `PATH`
+(for local searches and YouTube playlist imports), plus a Linux desktop
+session with OpenGL and either X11 or Wayland. D-Bus is optional for MPRIS/tray
+integration.
+
+```bash
+# install Rust once, if needed:
+# curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+cd native
+./install.sh             # builds release, installs binary + launcher/app-menu entry
+discord-music-remote-native
+```
+
+`./install.sh` installs the binary under
+`~/.local/share/discord-music-remote-native/`, links
+`~/.local/bin/discord-music-remote-native`, installs the icon, and writes an
+app-menu entry registered as a music application (`AudioVideo;Audio;Player;Music`).
+Open **Discord Music Remote (Native)** from your launcher or run
+`discord-music-remote-native`.
+
+On first launch enter the server address (`http://<tailscale-ip>:8765` or your
+`https://…ts.net` URL) and the master password. Local playlists live in
+`~/.local/share/discord-music-remote-native/playlists.json` (override with
+`DISCORD_MUSIC_NATIVE_DATA_DIR`); see [`native/README.md`](native/README.md)
+for full feature and build details.
+
+#### Electron wrapper
+
 Requires Node.js/npm and the same desktop session where you want MPRIS/tray
 integration:
 
@@ -108,7 +148,10 @@ Chromium / Edge and choose **Install app** (desktop) or **Add to Home Screen**
 # server
 git pull && ./run.sh
 
-# desktop app (after client changes)
+# native Rust app
+cd native && ./install.sh
+
+# Electron wrapper (after client changes)
 cd client && npm run build && cd ../desktop && npm run package && ./install.sh
 ```
 
@@ -123,8 +166,11 @@ cd client && npm run build && cd ../desktop && npm run package && ./install.sh
 - FFmpeg (`ffmpeg` and `ffprobe` on `PATH`)
 - libopus (system library; e.g. `sudo pacman -S opus`, `sudo apt install libopus0`, `sudo dnf install opus`)
 - A Discord bot token
-- Node.js + npm for building the web client / desktop app (not needed if you
-  only use the Discord bot with `./run.sh --no-build`)
+- `yt-dlp` on `PATH` for native app playlist searches/imports (the server
+  already relies on it via its Python package)
+- Node.js + npm for building the web client / Electron desktop app (not needed
+  if you only use the Discord bot with `./run.sh --no-build`)
+- Rust 1.85+ for building the native desktop app (`native/`)
 
 ## Run the bot
 
@@ -165,9 +211,12 @@ into the data directory automatically on startup.
 ## Discord commands
 
 - `/play <query|url|id1,id2,...>` — search, queue a song/playlist, a bare YouTube video ID, or a comma-separated list of 11-character video IDs as a sequential pseudo-playlist
+- `/exportqueue` — reply with the current queue as a comma-separated YouTube ID chain (plain text, no file)
+- `/importqueue <ids> [append]` — replace the queue with a comma-separated YouTube ID chain (or append with `append:true`); downloads run as usual
 - `/queue` — show the queue panel
 - `/pause`, `/resume`, `/skip`, `/previous`
 - `/top`, `/bottom`, `/skipto`, `/removesong`, `/removeall`
+- `/interjectdownloads` — stop pending single/playlist downloads after the currently active download finishes
 - `/toggleloop` — loop off / playlist / single track
 - `/join` — join a voice channel (optional channel argument)
 - `/refreshlyrics` — admin-only: force a fresh lyrics lookup for every song in the queue, with a private progress bar
@@ -225,6 +274,61 @@ expires; the app then returns to the login screen.
 
 Development: run `npm run dev` in `client/` (Vite proxies `/api` to
 `http://127.0.0.1:8765`). API details live in [docs/api.md](docs/api.md).
+
+### Native desktop app (Linux, Rust)
+
+The Rust client in `native/` (see [`native/README.md`](native/README.md)) is a
+lightweight native alternative to the Electron wrapper and matches the same
+visual style and functionality:
+
+- **Player:** cover art with a colour-matched glow, local/interpolated progress
+  and seeking (rewind/forward, scrub bar and lyric seeks update immediately and
+  sync back to the server), previous/next, loop icon (playlist/song/off),
+  **Open on YouTube**, **Save to playlist** and a centered player mode when
+  lyrics are hidden in Settings.
+- **Lyrics:** live feed with per-word highlighting, the original reading/translation
+  line, smooth active-line transitions and accent glow. **Translation** swaps
+  readings for translations (all languages, auto-detected server-side while
+  keeping Japanese/Chinese/Korean readings). Settings toggles **Show lyrics**
+  and **Lyrics highlighting** (per-character CJK on by default; optional
+  letter-by-letter for all languages), plus the eye follow button and permanent
+  **Jump to current line** action. New songs jump to the first line.
+- **Queue:** one continuous scrollable list (no pagination) with drag-and-drop
+  reordering, live reorder preview and a held-song drag card; per-song queue/add
+  playlist/trash actions; **Export IDs** builds the ID chain locally;
+  **Save queue**, **Add from playlist**, **Clear** with confirmation, and
+  download/playlist progress cards with an **Interject** button to finish the
+  active download and stop the rest.
+- **Search:** local `yt-dlp` searches (metadata only) can add results to the
+  queue or directly to a playlist; URLs, YouTube playlist links and
+  comma-separated ID chains are accepted directly.
+- **Playlists tab:** multiple local playlists stored in
+  `$XDG_DATA_HOME/discord-music-remote-native/playlists.json` as song ID,
+  title, artist and cover art (playlist cover = first song's art). Duplicate
+  songs and duplicate playlist names are allowed. Drag songs or sidebar
+  playlists to reorder (with live preview/held card), remove songs with an
+  Undo notification (duration adjustable in Settings), rename playlists,
+  import a YouTube playlist or ID chain, **Replace queue** / **Append to
+  queue**, and export/import the comma-separated ID chain (same format as
+  `/play`, `/exportqueue` and `/importqueue`). **Replace/Append** work with both
+  the current `/api/queue/import` endpoint and older servers via the legacy
+  clear + ID-chain play fallback.
+- **Discord/server additions:** `/interjectdownloads` (and
+  `POST /api/downloads/interject`) cancels waiting downloads and lets any
+  currently active download finish first; queue import/export ID chains
+  preserve order and duplicates; optional Undo notifications last 10 s by
+  default.
+- **Desktop integration:** MPRIS media player
+  (`org.mpris.MediaPlayer2.discordmusicremote`, fallback `.native`) with media
+  keys/`playerctl` control and `DesktopEntry=discord-music-remote-native`;
+  system-tray icon/menu; closing the window or Ctrl+Q hides to tray (on
+  Hyprland via a hidden special workspace, with minimize fallback) and tray
+  Quit exits. Caelestia `.lrc` export activates only when Caelestia is detected
+  running or `DISCORD_MUSIC_LYRICS_DIR` is set. The installed `.desktop` entry
+  registers the app under `AudioVideo;Audio;Player;Music`.
+- Build/install with `cd native && ./install.sh`; config and playlists live in
+  `$XDG_DATA_HOME/discord-music-remote-native/` (override with
+  `DISCORD_MUSIC_NATIVE_DATA_DIR`).
 
 ### Desktop app (Linux)
 
@@ -368,11 +472,14 @@ the lyrics themselves (presence of kana ⇒ Japanese, Hangul ⇒ Korean,
 otherwise Han characters ⇒ Chinese; a song-level language disambiguates
 kanji-only Japanese lines), and both lines are bolded together when active.
 A **🌐** button on the Discord panel and a **Translation** button in the app
-switch the secondary lyric line from readings to translations. Translations
-prefer a translation supplied by the lyrics source (NetEase's `tlyric`) when
-translating to Chinese, otherwise use Google Translate's public web endpoint
-to `LYRICS_TRANSLATION_TARGET`, falling back to the supplied translation if
-the translator is unavailable; results are cached per song. Every lyric line is
+switch the secondary lyric line from readings to translations. Japanese,
+Chinese and Korean keep their explicit source-language pipeline; all other
+languages use Google Translate's automatic language detection, and songs
+already in the target language are left untranslated. Translations prefer a
+translation supplied by the lyrics source (NetEase's `tlyric`) when translating
+to Chinese, otherwise use Google Translate's public web endpoint to
+`LYRICS_TRANSLATION_TARGET`, falling back to the supplied translation if the
+translator is unavailable; results are cached per song. Every lyric line is
 separated by a blank line in all songs, while each romaji/Japanese pair stays
 grouped together. Use `/refreshlyrics` to ignore cached files and force a fresh
 lookup for every queue song. Removed songs lose their cached lyrics when

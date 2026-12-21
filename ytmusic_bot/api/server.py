@@ -337,6 +337,15 @@ def _action_routes():
             bot, number=body.get("number"), to_number=body.get("to_number")
         )
 
+    def queue_import(request, bot, body):
+        return actions.load_playlist(
+            bot,
+            body.get("ids"),
+            mode=body.get("mode", "append"),
+            title=body.get("title") or "Playlist",
+            requester_id=request["user_id"],
+        )
+
     return {
         "/api/play": play,
         "/api/pause": lambda request, bot, body: actions.pause(bot),
@@ -353,6 +362,9 @@ def _action_routes():
         "/api/queue/remove": queue_remove,
         "/api/queue/move": queue_move,
         "/api/queue/clear": lambda request, bot, body: actions.queue_clear(bot),
+        "/api/queue/export": lambda request, bot, body: actions.export_queue(),
+        "/api/queue/import": queue_import,
+        "/api/downloads/interject": lambda request, bot, body: actions.interject_downloads(bot),
     }
 
 
@@ -434,6 +446,10 @@ async def handle_state(request):
     return _json(state_for_client(
         state, bot, request["user"], _client_session_id(request)
     ))
+
+
+async def handle_queue_export(request):
+    return _json(await actions.export_queue())
 
 
 async def handle_ws(request):
@@ -557,6 +573,7 @@ def create_app(bot, tokens, master):
     app.router.add_post("/api/login", handle_login)
     app.router.add_get("/api/me", handle_me)
     app.router.add_get("/api/state", handle_state)
+    app.router.add_get("/api/queue/export", handle_queue_export)
     app.router.add_get("/api/ws", handle_ws)
     for path, action in _action_routes().items():
         app.router.add_post(path, _wrap_action(action))

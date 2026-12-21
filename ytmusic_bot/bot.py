@@ -576,6 +576,117 @@ async def removeall(interaction: discord.Interaction):
     finally:
         player.end_direct_transition()
 
+
+@bot.tree.command(name="interjectdownloads")
+async def interjectdownloads(interaction: discord.Interaction):
+    result = await song_management.interject_downloads()
+    stopped = result.get("stopped", 0)
+    finishing = result.get("finishing", 0)
+    stopped_batches = result.get("stopped_batches", 0)
+    if stopped == 0 and finishing == 0 and stopped_batches == 0:
+        message = "No downloads are pending."
+    elif finishing > 0:
+        message = (
+            f"Stopping remaining downloads. Finishing {finishing} active "
+            f"download{'s' if finishing != 1 else ''} first"
+            + (
+                f"; {stopped} queued download{'s' if stopped != 1 else ''} cancelled."
+                if stopped
+                else "."
+            )
+        )
+    elif stopped > 0:
+        message = f"Stopped {stopped} queued download{'s' if stopped != 1 else ''}."
+    else:
+        message = f"Stopped {stopped_batches} download batch{'es' if stopped_batches != 1 else ''}."
+    await interaction.response.send_message(embed=_notice_embed(message), ephemeral=True)
+
+
+def _id_chain_chunks(chain, limit=1900):
+    chunks = []
+    current = ""
+    for video_id in chain.split(","):
+        candidate = video_id if not current else f"{current},{video_id}"
+        if len(candidate) > limit and current:
+            chunks.append(current)
+            current = video_id
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+@bot.tree.command(name="exportqueue")
+async def exportqueue(interaction: discord.Interaction):
+    chain = song_management.export_queue_ids()
+    if not chain:
+        await interaction.response.send_message(
+            embed=_notice_embed("The queue is empty."), ephemeral=True
+        )
+        return
+    chunks = _id_chain_chunks(chain)
+    await interaction.response.send_message(content=chunks[0], ephemeral=True)
+    for chunk in chunks[1:]:
+        await interaction.followup.send(content=chunk, ephemeral=True)
+
+
+@bot.tree.command(name="importqueue")
+@discord.app_commands.describe(
+    ids="Comma-separated YouTube video IDs (for example from /exportqueue)",
+    append="Add to the end of the queue instead of replacing the whole queue",
+)
+async def importqueue(interaction: discord.Interaction, ids: str, append: bool = False):
+    parsed = song_management.parse_id_chain(ids)
+    if not parsed:
+        await interaction.response.send_message(
+            embed=_notice_embed("No valid YouTube video IDs found."), ephemeral=True
+        )
+        return
+    if append:
+        await interaction.response.defer(ephemeral=True)
+        result = await song_management.import_playlist_ids(
+            parsed, requester_id=interaction.user.id, title="Imported playlist",
+            append=True,
+        )
+        if result is None:
+            await interaction.followup.send(
+                embed=_notice_embed("Couldn't queue that playlist."), ephemeral=True
+            )
+            return
+        await interaction.followup.send(embed=_notice_embed(
+            f"Adding {len(parsed)} song(s) to the queue. They join as they finish downloading."
+        ), ephemeral=True)
+        return
+    if not player.begin_direct_transition():
+        await interaction.response.send_message(embed=_notice_embed(
+            "A track change is already in progress."), ephemeral=True
+        )
+        return
+    try:
+        await interaction.response.defer(ephemeral=True)
+        player.cancel_announcements()
+        player.reset_seek()
+        vc = interaction.guild.voice_client if interaction.guild else None
+        if vc is not None and (vc.is_playing() or vc.is_paused()):
+            vc.stop()
+        await player.remove_panel()
+        result = await song_management.import_playlist_ids(
+            parsed, requester_id=interaction.user.id, title="Imported playlist",
+            append=False,
+        )
+        await player.clear_download_panel()
+        if result is None:
+            await interaction.followup.send(
+                embed=_notice_embed("Couldn't queue that playlist."), ephemeral=True
+            )
+            return
+        await interaction.followup.send(embed=_notice_embed(
+            f"Importing {len(parsed)} song(s) into the queue. They join as they finish downloading."
+        ), ephemeral=True)
+    finally:
+        player.end_direct_transition()
+
 _REFRESH_PROGRESS_INTERVAL = 1.0
 
 

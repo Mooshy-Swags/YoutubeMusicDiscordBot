@@ -1,8 +1,9 @@
 # Local API
 
-The bot can expose a small HTTP + WebSocket API for the bundled client
-(`client/`). It runs inside the bot process on the same asyncio loop, so it
-shares the queue, player and download state with the Discord commands.
+The bot can expose a small HTTP + WebSocket API for the bundled web client
+(`client/`) and the native/Electron desktop apps. It runs inside the bot
+process on the same asyncio loop, so it shares the queue, player and download
+state with the Discord commands.
 
 ## Configuration
 
@@ -76,6 +77,9 @@ missing, `/` returns a short plain-text message with the build command.
 | POST | `/api/queue/remove` | `{number?, last?}` | Remove one song, a range, or the current song |
 | POST | `/api/queue/move` | `{number, to_number}` | Reorder a queued song (app-only action) |
 | POST | `/api/queue/clear` | — | Clear the queue and cancel pending downloads |
+| GET | `/api/queue/export` | — | Export the current queue as `{ids, count}` where `ids` is a comma-separated YouTube ID chain |
+| POST | `/api/queue/import` | `{ids, mode?, title?}` | Queue a YouTube ID chain: `ids` accepts the same comma-separated IDs (or a list/links), `mode` is `append` (default) or `replace`, `title` labels the download batch; replace stops current playback and clears the queue first, then downloads run as usual |
+| POST | `/api/downloads/interject` | — | Stop pending downloads/batches safely: waiting downloads are cancelled and currently active downloads finish first; returns `{stopped, finishing, stopped_batches}` |
 | POST | `/api/prompts/{id}` | `{index}` | Answer a search / geo-block prompt |
 | DELETE | `/api/prompts/{id}` | — | Cancel a prompt |
 
@@ -108,7 +112,7 @@ Key state fields:
 - `loop_mode`, `lyrics_enabled`
 - `lyrics`: app-only lyrics feed: `enabled`, `status`
   (`off|loading|ready|instrumental|unavailable|error`), `offset` (from `APP_LYRICS_OFFSET`, default 0), and `lines`
-  where each line has `time`, `text`, optional reading in `romaji` (Japanese romaji, Chinese pinyin, or Korean romanization), optional `translation` text for the configured `LYRICS_TRANSLATION_TARGET`, and `words`
+  where each line has `time`, `text`, optional reading in `romaji` (Japanese romaji, Chinese pinyin, or Korean romanization), optional `translation` text for the configured `LYRICS_TRANSLATION_TARGET` (all languages; non-CJK languages are auto-detected), and `words`
   (`{text, start, end}`) for word-by-word highlighting
 - `downloads`: pending count and active playlist batches
 - `prompts`: pending search / geo-block choice prompts with options and expiry
